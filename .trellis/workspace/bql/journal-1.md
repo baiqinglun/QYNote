@@ -1,0 +1,37 @@
+# Journal - bql (Part 1)
+
+> AI development session journal
+> Started: 2026-11-30
+
+---
+
+## 2026-11-30 · 笔记与存储基础（里程碑1）实现完成
+
+**任务**：`.trellis/tasks/11-30-notes-storage-foundation`（trellis-implement 子代理执行）
+
+### 已完成的步骤
+
+1. **前端工程**（手写，无交互脚手架）：`package.json`（React 18 + TS + Vite 5 + TanStack Query 5 + Tailwind 3 + @tauri-apps/api v2）、`index.html`、`vite.config.ts`（127.0.0.1:5173 strictPort，watch 排除 src-tauri）、`tsconfig.json`（strict + noUncheckedIndexedAccess）、tailwind/postcss 配置。`npm install` 成功（138 包）。
+2. **src-tauri Rust 工程**：Cargo.toml（tauri 2.13 / rusqlite 0.32 bundled / pulldown-cmark 0.12 / sha2 / uuid / chrono / thiserror 2）、`tauri.conf.json`（identifier `com.qynote.app`、devUrl、frontendDist `../dist`、bundle.icon `icons/icon.ico`）、capabilities/core:default、模块划分 `commands / notes / storage / knowledge(占位) / jobs(占位)`。
+3. **存储层**：`storage/db.rs` 迁移框架（schema_version + 脚本自带事务）、`schema.rs` v1 全部 8 表（design.md §3 逐字对应）、`files.rs`（tmp 写入 fsync、Windows 安全替换 remove+rename、sha256）、`links.rs`（pulldown-cmark 提取 `./<uuid>.md`，大小写归一 + 去重 + 格式校验）。
+4. **保存协议与恢复**（`notes/service.rs`）：六步协议（冲突检测→tmp→pending 独立提交→替换→`commit_metadata_tx` 单事务→清理）；**保存与恢复补提交共用 `commit_metadata_tx`**；恢复三分支（补提交/回滚/冲突保留）；步骤 4 之后失败有意保留 pending 记录以便重启收敛（比 design「失败即删 pending」更安全的解读，理由：文件已替换后删 pending 会造成不可恢复的落差）。
+5. **命令层**：6 个 Tauri 命令（create/list/get/save/delete_note、get_recovery_report），全部 async（线程池执行），单连接 Mutex 串行写；`AppError` 序列化为 `{code, message, currentVersion?}`。
+6. **前端界面**：`lib/types.ts` 与 Rust serde camelCase 一一对照；`lib/api.ts` 唯一 IPC 出口；6 个 query/mutation hooks；NoteList（过滤 tab/新建）、NoteEditor（标题/kind 切换=卡片转长笔记/标签/正文/两段式删除确认）、StatusBar（「已保存 v<n>」/版本冲突提示）、RecoveryBanner（补提交/回滚计数 + 恢复冲突警示）。编辑器以 `key={updatedAt}` 重挂载保证冲突时刷新为库中最新内容，状态消息提升到容器避免重挂载丢失。
+7. **图标**：tauri-build 2.8 在 Windows 硬性要求 `icons/icon.ico`（生成资源文件，与 bundle.icon 配置无关）。用 `scripts/generate_app_icon.py`（纯标准库 zlib 生成 1024x1024 PNG）+ `npx tauri icon` 产出全套图标。
+
+### 验证结论（全部通过）
+
+- `cargo check`：通过。
+- `cargo test`：**27 通过 / 0 失败**，覆盖 prd AC3 全部用例：保存正常路径（文件/版本/links/tags）、版本冲突（文件与 DB 均未变）、恢复三分支（补提交版本=expected+1 / 回滚删 tmp / 哈希不符保留+报告）、文件缺失冲突、链接增删同步（含去重、外部链接过滤、不存在目标过滤）、保存路径与恢复路径产出一致断言、kind 转换路径不变、标签按名 upsert 跨笔记复用。
+- `cargo clippy --all-targets -- -D warnings`：通过。
+- `npm run build`（tsc + vite build）：通过，产物写入 `dist/`。
+- **真实启动冒烟**：`npm run tauri dev` 启动成功——vite 就绪、`qynote.exe` 窗口进程运行、`%APPDATA%/com.qynote.app/QYNote/` 下自动创建 `notes/` 与 `qynote.db`（Python 只读验证：8 业务表 + schema_version=1，空 pending 表上启动恢复正常执行）。验证后进程已清理。
+- 途中修复：① 测试中 `b"中文"` 字节字面量非法 → `.as_bytes()`；② rusqlite 变体名为 `ErrorCode::ConstraintViolation`；③ clippy `needless_question_mark` ×5；④ **vite 监视 src-tauri/target 下被 cargo 锁定的 DLL 触发 EBUSY 崩溃** → `server.watch.ignored: ["**/src-tauri/**"]`（经验：Tauri 工程根的 vite 必须排除 Rust target 目录）。
+
+### 未尽事项 / 后续
+
+- **UI 未人工点击验证**（AC1 的「新建→保存→重启恢复」人工链路、AC6 冲突提示的视觉呈现）：环境无法操作桌面窗口，已用 `cargo test` + `npm run build` + 真实启动进程/库文件存在性验证代替。用户首次 `npm run tauri dev` 时建议按 AC1 流程点一遍。
+- AC4 的端到端「真实杀进程再重启」场景由测试内构造等价中间态覆盖（pending 行 + 文件状态），未做真实 kill -9 实验。
+- esbuild postinstall 被 npm allow-scripts 策略跳过（本次未影响 build）；如后续构建异常可 `npm approve-scripts esbuild`。
+- 里程碑 2 遗留接口已就位：`note_links.target` 无 FK（保留失效链接）、`properties`/`saved_views` 表已建未接 UI。
+
