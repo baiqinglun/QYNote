@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/frontend/quality.md", "reason": "前端质量检查标准"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "TS 类型安全检查"}
+{"file": ".trellis/spec/frontend/react-pitfalls.md", "reason": "React 常见坑检查"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "代码质量通用标准"}
+{"file": ".trellis/spec/shared/typescript.md", "reason": "TS 通用约定检查"}
+{"file": ".trellis/spec/guides/transaction-consistency-guide.md", "reason": "保存协议事务一致性检查"}
+{"file": ".trellis/tasks/11-30-notes-storage-foundation/research/toolchain-and-env.md", "reason": "本机工具链事实（跑 cargo/npm 检查命令时需要）"}
