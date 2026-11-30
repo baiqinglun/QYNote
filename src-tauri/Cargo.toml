@@ -1,0 +1,27 @@
+[package]
+name = "qynote"
+version = "0.1.0"
+description = "QYNote - 本地优先的 Markdown 笔记库"
+authors = ["bql"]
+edition = "2021"
+
+[lib]
+name = "qynote_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+pulldown-cmark = "0.12"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
