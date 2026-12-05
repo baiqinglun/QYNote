@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/tauri-rust.md", "reason": "命令契约/本地服务安全边界（127.0.0.1/body 限制）规范"}
+{"file": ".trellis/spec/frontend/react-pitfalls.md", "reason": "设置区块/查询 hook 的 React 惯例"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "契约类型写法"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "通用代码质量标准"}

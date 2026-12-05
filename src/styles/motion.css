@@ -1,0 +1,78 @@
+
+:root {
+  --qynote-ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --qynote-ease-exit: cubic-bezier(0.4, 0, 0.8, 0.2);
+  --qynote-motion-control: 160ms;
+  --qynote-motion-layout: 240ms;
+  --qynote-motion-exit: 180ms;
+}
+
+.workspace-shell :is(.workspace-tab-bar button, .note-editor-header button, .note-format-toolbar button, .note-grid-controls button, .note-grid-controls input, .note-grid-controls select) {
+  transition-property: background-color, border-color, color, box-shadow, opacity;
+  transition-duration: var(--qynote-motion-control);
+  transition-timing-function: var(--qynote-ease-standard);
+}
+
+.workspace-shell .workspace-tab-bar {
+  transition: height var(--qynote-motion-layout) var(--qynote-ease-standard);
+}
+
+.workspace-shell :is(.note-grid-view > header, .note-editor-header, .resource-library-header, .note-grid-controls, [data-note-grid], [data-resource-grid]) {
+  transition: gap var(--qynote-motion-layout) var(--qynote-ease-standard),
+    padding var(--qynote-motion-layout) var(--qynote-ease-standard);
+}
+
+.workspace-shell .note-grid-search > div {
+  transition: max-width var(--qynote-motion-layout) var(--qynote-ease-standard);
+}
+
+.workspace-shell .workspace-grid-card {
+  transition: border-color var(--qynote-motion-control) var(--qynote-ease-standard),
+    background-color var(--qynote-motion-control) var(--qynote-ease-standard),
+    box-shadow var(--qynote-motion-control) var(--qynote-ease-standard);
+}
+
+@keyframes qynote-overlay-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes qynote-overlay-exit {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-shell .compact-dialog[open]::backdrop {
+    animation: qynote-overlay-enter var(--qynote-motion-layout) var(--qynote-ease-standard) both;
+  }
+
+  .workspace-shell .compact-dialog[data-closing="true"][open] {
+    pointer-events: none;
+  }
+
+  .workspace-shell .compact-dialog[data-closing="true"][open]::backdrop {
+    animation: qynote-overlay-exit var(--qynote-motion-exit) var(--qynote-ease-exit) both;
+  }
+
+
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --qynote-motion-control: 0ms;
+    --qynote-motion-layout: 0ms;
+    --qynote-motion-exit: 0ms;
+  }
+}
+
+.workspace-shell .sliding-workspace-panel {
+  min-width: 0;
+  flex: none;
+  overflow: hidden;
+}
+
+.sliding-workspace-panel-content {
+  width: var(--qynote-panel-width);
+  height: 100%;
+}

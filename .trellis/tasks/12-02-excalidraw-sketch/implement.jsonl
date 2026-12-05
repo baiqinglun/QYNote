@@ -1,0 +1,12 @@
+{"file": ".trellis/spec/backend/tauri-rust.md", "reason": "Rust/Tauri 后端命令与状态管理模式（薄锁转发、State 注入）"}
+{"file": ".trellis/spec/backend/api-module.md", "reason": "命令层模块组织约定"}
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "后端新域 sketches/ 的目录与模块归属"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "AppError 变体复用与错误传播约定"}
+{"file": ".trellis/spec/frontend/react-pitfalls.md", "reason": "React 常见坑（懒加载/Effect/闭包陈旧值）——SketchView 与防抖保存相关"}
+{"file": ".trellis/spec/frontend/hooks.md", "reason": "自定义 hook 模式（useSketches 镜像 useFlowcharts）"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "types.ts/api.ts 类型与 IPC camelCase 契约约定"}
+{"file": ".trellis/spec/frontend/components.md", "reason": "组件结构与空态/滚动条模式（SketchView/SketchGridCard）"}
+{"file": ".trellis/spec/shared/typescript.md", "reason": "TS 最佳实践"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "代码质量强制规则"}
+{"file": ".trellis/tasks/12-02-excalidraw-sketch/design.md", "reason": "IPC 契约表、.excalidraw 文件格式与 Excalidraw 集成要点（冻结契约）"}
+{"file": ".trellis/tasks/12-02-excalidraw-sketch/implement.md", "reason": "分阶段执行清单与验证命令"}

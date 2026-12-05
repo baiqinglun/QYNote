@@ -1,0 +1,246 @@
+
+.workspace-shell {
+  height: 100vh;
+  height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+/* Keep in sync with useCompactLayout and Tailwind's lg breakpoint. */
+@media (width < 1024px) {
+  .workspace-shell {
+    height: var(--workspace-visible-height, 100dvh);
+  }
+
+  .compact-touch {
+    display: inline-flex;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .compact-dialog[open] {
+    position: fixed;
+    inset: env(safe-area-inset-top) env(safe-area-inset-right)
+      max(env(safe-area-inset-bottom), var(--workspace-keyboard-inset, 0px))
+      auto;
+    width: min(85vw, 21.25rem);
+    max-width: 100%;
+    height: auto;
+    max-height: none;
+    margin: 0;
+    overflow: hidden;
+    border-inline-start-width: 1px;
+  }
+
+  .compact-dialog[data-placement="left"][open] {
+    inset-inline-start: env(safe-area-inset-left);
+    inset-inline-end: auto;
+    width: min(85vw, 14rem);
+    border-inline-start-width: 0;
+    border-inline-end-width: 1px;
+  }
+
+  .compact-dialog::backdrop {
+    background: rgb(0 0 0 / 50%);
+  }
+
+  .compact-dialog > div,
+  .compact-dialog-content > :is(nav, aside) {
+    height: 100%;
+  }
+
+  .compact-dialog-content > :is(nav, aside) {
+    width: 100%;
+    border: 0;
+  }
+
+  .note-grid-view > header,
+  .resource-library-header,
+  .workspace-shell .note-editor-header {
+    gap: 0.25rem;
+    padding-inline: 0.75rem;
+  }
+
+  .note-grid-view > header button[aria-label$="侧栏"],
+  .resource-library-header button[aria-label$="侧栏"],
+  .note-editor-heading > button:first-child,
+  .note-editor-heading > span[aria-hidden] {
+    display: none;
+  }
+
+  .note-grid-search {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .note-grid-search input {
+    padding-right: 2.375rem;
+  }
+
+  .note-grid-search button {
+    inset-inline-end: 0;
+    width: 2.25rem;
+    height: 2.25rem;
+    display: grid;
+    place-items: center;
+  }
+
+  .note-grid-controls {
+    max-height: 35dvh;
+    overflow: auto;
+  }
+
+  .workspace-shell .note-editor-header {
+    height: auto;
+    min-height: 2.75rem;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    padding-block: 0.125rem;
+  }
+
+  .note-editor-header > div,
+  .note-editor-extra {
+    gap: 0.125rem;
+  }
+
+  .note-editor-actions,
+  .note-editor-extra {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .note-editor-panel-toggle {
+    grid-column: -2;
+    min-width: 2.5rem;
+    justify-self: end;
+  }
+
+  .note-editor-header button,
+  .note-format-toolbar button {
+    min-height: 2.25rem;
+  }
+
+  .note-format-toolbar {
+    row-gap: 0;
+  }
+
+  .note-format-toolbar > div {
+    position: static;
+  }
+
+  .note-format-toolbar [data-link-picker] {
+    width: min(20rem, 100%);
+    max-height: 40dvh;
+    overflow-y: auto;
+  }
+
+  .workspace-shell .cm-content {
+    font-size: max(16px, 1em);
+  }
+
+  .workspace-shell .markdown-prose {
+    overflow-wrap: anywhere;
+  }
+
+  .workspace-shell .katex-display {
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-block: 0.125rem;
+  }
+
+  .resource-library:has(.resource-detail-panel) > :not(:has(.resource-detail-panel)):not([role="dialog"]):not(.fixed),
+  .resource-library:has(.resource-detail-panel) .resource-library-list {
+    visibility: hidden;
+  }
+
+  .resource-library .resource-detail-panel {
+    position: absolute;
+    z-index: 25;
+    inset: 0;
+    width: 100%;
+    border: 0;
+  }
+
+  .compact-fullscreen {
+    padding: env(safe-area-inset-top) env(safe-area-inset-right)
+      env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+
+  .compact-fullscreen > div:last-child {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .compact-fullscreen > div > header {
+    gap: 0.25rem;
+    padding-inline: 0.5rem;
+  }
+}
+
+@media (width < 768px) {
+  .resource-library-controls > :last-child {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .resource-library-controls > :last-child > :first-child {
+    width: 100%;
+  }
+
+  .resource-library-controls input,
+  .resource-library-controls select {
+    min-height: 2.5rem;
+    font-size: 1rem;
+  }
+}
+
+@media (width < 640px) {
+  .workspace-shell .note-editor-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .note-editor-heading {
+    grid-area: 1 / 1;
+  }
+
+  .note-editor-panel-toggle {
+    grid-area: 1 / 2;
+  }
+
+  .note-editor-actions {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+}
+
+@media (width < 380px) {
+  .resource-library-header h1 + span {
+    display: none;
+  }
+}
+
+@media (width >= 1024px) {
+  .note-grid-controls {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .note-grid-controls .note-filter-options {
+    display: contents;
+  }
+
+  .note-grid-controls .note-filter-options > div {
+    margin-block: 0;
+  }
+
+  .note-grid-controls .note-filter-options > :not(:first-child) {
+    grid-column: 1 / -1;
+  }
+}

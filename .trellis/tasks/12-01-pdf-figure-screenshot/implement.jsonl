@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/frontend/react-pitfalls.md", "reason": "React 组件/effect/事件常见坑：canvas renderTask 清理、pointer capture、信号 prop effect 依赖"}
+{"file": ".trellis/spec/frontend/components.md", "reason": "组件目录与拆分规范：新增 PdfPageView/ScreenshotMode/弹层组件遵循"}
+{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "lib/hooks/components 落位规范"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "strict + noUncheckedIndexedAccess 下的类型写法"}
+{"file": ".trellis/spec/frontend/css-design.md", "reason": "tailwind 设计令牌（border/bg-subtle 等）与极简 UI 规范"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "通用代码质量标准"}

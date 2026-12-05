@@ -1,0 +1,111 @@
+/* 设计系统语义变量（浅色雾灰 / 深色炭灰） */
+:root {
+  /* 背景层级 */
+  --color-bg-rail: 220 16% 95%;
+  --color-bg-list: 220 18% 97%;
+  --color-bg-canvas: 0 0% 100%;
+  --color-bg-elevated: 0 0% 100%;
+  --color-bg-subtle: 220 13% 94%;
+  --color-bg-hover: 220 14% 91%;
+
+  /* 文本层级（保证 >= 4.5:1 对比度） */
+  --color-fg: 222 19% 14%;
+  --color-fg-secondary: 221 11% 36%;
+  --color-fg-muted: 220 9% 43%;
+
+  /* 边框 */
+  --color-border: 220 14% 88%;
+  --color-border-subtle: 220 15% 92%;
+
+  /* 语义强调色 */
+  --color-accent: 211 86% 43%;
+  --color-accent-soft: 211 78% 94%;
+  --color-accent-fg: 0 0% 100%;
+
+  /* 笔记类型色：卡片暖琥珀 / 长笔记靛紫 / 表格翡翠青 */
+  --color-card: 32 82% 38%;
+  --color-card-soft: 38 92% 94%;
+  --color-long: 248 64% 52%;
+  --color-long-soft: 248 80% 95%;
+  --color-table: 168 72% 32%;
+  --color-table-soft: 166 65% 94%;
+
+  /* 状态反馈色 */
+  --color-success: 152 62% 32%;
+  --color-success-soft: 150 55% 94%;
+  --color-warning: 34 86% 38%;
+  --color-warning-soft: 40 92% 93%;
+  --color-danger: 0 72% 48%;
+  --color-danger-soft: 0 80% 95%;
+  --color-highlight: 48 96% 78%;
+
+  /* 排版、圆角与动效 */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --interface-font-family: var(--font-sans);
+  --interface-font-scale: 1;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, "PingFang SC", monospace;
+  --markdown-font-size: 0.96875rem;
+  --markdown-font-family: var(--font-sans);
+  --markdown-font-weight: 400;
+  --markdown-line-height: 1.78;
+  --markdown-paragraph-gap: 0.75em;
+  --markdown-block-gap: 1em;
+  --markdown-h1-line-height: 1.3;
+  --markdown-h2-line-height: 1.35;
+  --markdown-h3-line-height: 1.4;
+  --markdown-list-item-gap: 0.28em;
+  --markdown-h1-size: 1.625rem;
+  --markdown-h2-size: 1.3rem;
+  --markdown-h3-size: 1.1rem;
+  --markdown-h4-size: 1rem;
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+  --shadow-sm: 0 1px 3px rgb(25 35 55 / 0.06), 0 0 0 1px rgb(25 35 55 / 0.015);
+  --shadow-md: 0 4px 16px rgb(25 35 55 / 0.09), 0 1px 4px rgb(25 35 55 / 0.04);
+  --shadow-lg: 0 12px 32px rgb(25 35 55 / 0.14), 0 2px 8px rgb(25 35 55 / 0.06);
+  --dialog-scrim: rgb(18 22 31 / 0.46);
+  --dialog-shadow: 0 24px 70px -18px rgb(24 28 40 / 0.28), 0 4px 18px -6px rgb(24 28 40 / 0.12);
+  --transition-fast: 150ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.dark {
+  --color-bg-rail: 225 7% 10%;
+  --color-bg-list: 225 6% 12%;
+  --color-bg-canvas: 225 6% 13%;
+  --color-bg-elevated: 225 6% 17%;
+  --color-bg-subtle: 225 5% 20%;
+  --color-bg-hover: 225 5% 24%;
+
+  --color-fg: 36 10% 93%;
+  --color-fg-secondary: 30 6% 68%;
+  --color-fg-muted: 30 5% 59%;
+
+  --color-border: 225 5% 27%;
+  --color-border-subtle: 225 5% 22%;
+
+  --color-accent: 217 91% 65%;
+  --color-accent-soft: 217 50% 22%;
+  --color-accent-fg: 240 6% 8%;
+
+  --color-card: 38 88% 66%;
+  --color-card-soft: 36 38% 20%;
+  --color-long: 250 85% 74%;
+  --color-long-soft: 248 36% 22%;
+  --color-table: 168 68% 58%;
+  --color-table-soft: 168 36% 19%;
+
+  --color-success: 152 60% 56%;
+  --color-success-soft: 152 35% 18%;
+  --color-warning: 38 92% 64%;
+  --color-warning-soft: 38 38% 19%;
+  --color-danger: 0 78% 66%;
+  --color-danger-soft: 0 42% 21%;
+  --color-highlight: 42 58% 28%;
+
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.25);
+  --shadow-md: 0 6px 16px -4px rgb(0 0 0 / 0.35);
+  --shadow-lg: 0 16px 36px -8px rgb(0 0 0 / 0.5);
+  --dialog-scrim: rgb(0 0 0 / 0.62);
+  --dialog-shadow: 0 24px 70px -18px rgb(0 0 0 / 0.65), 0 4px 18px -6px rgb(0 0 0 / 0.45);
+}

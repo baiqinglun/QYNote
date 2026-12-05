@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/frontend/react-pitfalls.md", "reason": "isBooting 门控与 useEffect/timeout 清理的 React 坑"}
+{"file": ".trellis/spec/frontend/components.md", "reason": "组件结构与空态模式（AppSkeleton 纯展示组件）"}
+{"file": ".trellis/spec/frontend/css-design.md", "reason": "CSS 组织与主题变量约定（shimmer keyframes 落点）"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "TS 类型约定"}
+{"file": ".trellis/spec/shared/typescript.md", "reason": "TS 最佳实践"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "代码质量强制规则"}
+{"file": ".trellis/tasks/12-02-app-skeleton-shimmer/prd.md", "reason": "需求、决策（D1-D7 文件边界）与验收标准"}

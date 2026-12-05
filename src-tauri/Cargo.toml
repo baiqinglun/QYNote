@@ -9,6 +9,9 @@ edition = "2021"
 name = "qynote_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -22,6 +25,14 @@ chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
 pulldown-cmark = "0.12"
 sha2 = "0.10"
+hmac = "0.12"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "multipart"] }
+futures-util = "0.3"
+log = "0.4"
+regex = "1"
+pdf-extract = "0.12"
+tiny_http = "0.12"
+fontdb = "0.23"
 
 [dev-dependencies]
 tempfile = "3"

@@ -1,0 +1,19 @@
+{
+  "manifest_version": 2,
+  "name": "QYNote 集成",
+  "version": "1.1.0",
+  "description": "在 Zotero 中右键把文献条目（元数据 + PDF）导入 QYNote 知识库。",
+  "author": "QYNote",
+  "icons": {
+    "48": "icon.png",
+    "96": "icon.png"
+  },
+  "applications": {
+    "zotero": {
+      "id": "qynote-integration@qynote.app",
+      "update_url": "https://qynote.app/zotero/updates.json",
+      "strict_min_version": "6.999",
+      "strict_max_version": "10.*"
+    }
+  }
+}

@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/tauri-rust.md", "reason": "检查 templates 命令契约与同步扩展回归"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "通用质量检查基线"}

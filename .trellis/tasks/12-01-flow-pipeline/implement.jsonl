@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/tauri-rust.md", "reason": "Tauri2 命令层契约：pipeline 命令、后台任务与中止模式（参照 ai_agent_start/abort）必须遵循"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "错误分层参考：步骤失败/文件失败/运行失败三级语义"}
+{"file": ".trellis/spec/frontend/react-pitfalls.md", "reason": "Builder/Run 双对话框与进度事件订阅的 React 通用规范"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "通用代码质量标准"}

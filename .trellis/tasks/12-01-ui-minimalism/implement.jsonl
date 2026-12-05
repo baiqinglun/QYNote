@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/components.md", "reason": "组件语义 HTML/空态/滚动条模式参考（模板遗留但内容为通用前端规范）"}
+{"file": ".trellis/spec/frontend/react-pitfalls.md", "reason": "重构渲染层时的 React 通用规范"}
+{"file": ".trellis/spec/frontend/css-design.md", "reason": "Tailwind 类名与设计 token 习惯，图标按钮样式需对齐"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "通用代码质量标准"}

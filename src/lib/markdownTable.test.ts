@@ -1,0 +1,20 @@
+import { appendTableColumn, deleteTableRow, insertTableRow, moveTableRow, parseEditableTable, serializeEditableTable, setTableCell } from "./markdownTable";
+
+const source = "| 名称 | 数值 |\n| :--- | ---: |\n| **甲** | 12 |\n| `a|b` | a\\|b |";
+const table = parseEditableTable(source);
+if (!table) throw new Error("应识别合法 Markdown 表格");
+if (table.rows[1]?.[0] !== "`a|b`" || table.rows[1]?.[1] !== "a\\|b") throw new Error("代码和转义的竖线不能拆分单元格");
+const parsedAgain = parseEditableTable(serializeEditableTable(table));
+if (JSON.stringify(parsedAgain) !== JSON.stringify(table)) throw new Error("序列化应保留内容、代码和列对齐");
+const added = insertTableRow(table, 1);
+if (added.rows.length !== 3 || added.rows[1]?.some(Boolean)) throw new Error("应在指定位置插入空行");
+const moved = moveTableRow(added, 2, 0);
+if (moved.rows[0]?.[0] !== "`a|b`" || moved.rows[1]?.[0] !== "**甲**") throw new Error("移动行应保留单元格内容");
+const removed = deleteTableRow(moved, 1);
+if (removed.rows.length !== 2 || removed.rows.some((row) => row[0] === "**甲**")) throw new Error("应删除指定数据行");
+const column = appendTableColumn(table);
+if (column.header.length !== 3 || column.separators[2] !== "---" || column.rows.some((row) => row.length !== 3)) throw new Error("新增列应同步扩展表头、对齐和所有行");
+const edited = setTableCell(table, 0, 1, "a|b");
+if (!serializeEditableTable(edited).includes("a\\|b") || parseEditableTable(serializeEditableTable(edited))?.rows[0]?.length !== 2) throw new Error("用户输入的竖线不能改变列数");
+if (parseEditableTable("普通文本\n非分隔行") !== null) throw new Error("普通文本不可误识别为表格");
+console.log("Markdown 表格编辑测试通过");

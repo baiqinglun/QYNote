@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/tauri-rust.md", "reason": "Tauri2 命令层/IPC casing/错误分层可执行契约，canvas 新命令与迁移 v6 必须遵循"}
+{"file": ".trellis/spec/backend/database.md", "reason": "迁移模式参考（注意该目录为 Electron 模板遗留，迁移具体写法以 src-tauri/src/storage/schema.rs 现有 v1-v5 为准）"}
+{"file": ".trellis/spec/frontend/react-pitfalls.md", "reason": "CanvasView 视口交互/拖拽状态管理的 React 通用规范"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "通用代码质量标准"}

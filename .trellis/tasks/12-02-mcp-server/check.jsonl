@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/tauri-rust.md", "reason": "检查服务安全边界/命令契约/单测覆盖"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "通用质量检查基线"}

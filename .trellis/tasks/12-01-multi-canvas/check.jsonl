@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/tauri-rust.md", "reason": "检查 canvas 实体命令契约与迁移 v7 存量迁移无损"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "通用质量检查基线"}

@@ -9,7 +9,13 @@ export function useDeleteNote(): UseMutationResult<void, Error, string> {
     mutationFn: (id: string) => api.deleteNote(id),
     onSuccess: (_data, id) => {
       queryClient.removeQueries({ queryKey: ["note", id] });
+      queryClient.removeQueries({ queryKey: ["note-changelog", id] });
       void queryClient.invalidateQueries({ queryKey: ["notes"] });
+      void queryClient.invalidateQueries({ queryKey: ["note-cards"] });
+      void queryClient.invalidateQueries({ queryKey: ["note-links"] });
+      void queryClient.invalidateQueries({ queryKey: ["resource-backlinks"] });
+      void queryClient.invalidateQueries({ queryKey: ["resource-reference-counts"] });
+      void queryClient.invalidateQueries({ queryKey: ["tags"] });
     },
   });
 }

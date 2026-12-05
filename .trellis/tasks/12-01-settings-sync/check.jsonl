@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/backend/tauri-rust.md", "reason": "检查 sync 命令契约与后台同步/进度事件实现"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "通用质量检查基线"}
+{"file": ".trellis/spec/guides/transaction-consistency-guide.md", "reason": "元数据调和事务一致性核对（reconcile 批处理原子性）"}

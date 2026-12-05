@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/backend/tauri-rust.md", "reason": "Tauri2 命令层契约：canvas 实体四命令与迁移 v7 表重建必须遵循"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "通用代码质量标准"}
+{"file": ".trellis/spec/frontend/react-pitfalls.md", "reason": "导航画布分组与 useCanvases 的 React 通用规范"}

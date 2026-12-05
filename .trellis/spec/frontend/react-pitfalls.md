@@ -292,6 +292,28 @@ When a hook uses an `id` to manage state, assume the state resets on `id` change
 
 ---
 
+## Boot Skeleton Gating: New First-Screen Queries Must Join the Set
+
+**Symptom**: A newly added first-screen list hook is not in `isInitialLoadSettled` (App.tsx「启动骨架屏门控」block). The boot skeleton (AppSkeleton) fades out before the new domain's list loads, so its grid section flashes empty/partial.
+
+**Cause**: The skeleton waits on an explicit conjunction of every first-screen list query (`useNotes`/`useNoteCards`/useResources/useSavedFilters/useCanvases/useFlowchartsList/useSketchesList/useTemplates/useTagsWithCount/usePipelines as of 2026-12-02). It does not auto-discover queries.
+
+**Fix**: When adding a domain whose list renders on the first screen, add its loading flag to the `isInitialLoadSettled` conjunction AND keep the 3s fallback timeout (a stuck query must never trap users on the skeleton). TanStack v5 semantics: `isLoading` is only true during the first fetch (retry included); failed queries settle to false — "settled" means success **or** failure.
+
+---
+
+## File-Domain View Hook: Doc Cache + Debounce Save Gotchas
+
+Applies to per-document view hooks (`useFlowcharts` / `useSketches` pattern; doc cache key `["<domain>","doc",<fileName>]` with `staleTime: Infinity`).
+
+**Gotcha 1 — rename leaves an orphan cache**: renaming a *non-active* doc must `queryClient.removeQueries` the old doc key, exactly like the list-level rename. Otherwise creating a new doc that reuses the old default name (`手绘 N` / `流程图 N` recycles fast) hits the stale cache and the first edit overwrites the new file with the old document's content — silent data loss.
+
+**Gotcha 2 — deleting the open doc revives it**: deleting the currently open doc through the *list-level* hook does not clear the mounted view hook's pending debounce; the unmount-flush triggered by `showWorkspace` then re-saves the just-deleted fileName. Route deletes of the **open** doc through the view hook's instance channel (`sk.deleteDoc`, which clears the debounce timer + dirty flag before deleting) — see `sketchDeleteHandleRef` pattern in App.tsx/SketchView (2026-12-02). Same-shaped code in `useFlowcharts`/`FlowchartView` still awaits the same fix.
+
+**Gotcha 3 — first-mount onChange noise**: heavyweight editors (Excalidraw) fire a synthetic `onChange` right after mount. The save baseline must be the *composed equivalent JSON* (re-serialized from the parsed doc through the same `compose*` function used for saving), not the raw file text, so open-without-edit never writes.
+
+---
+
 ## Summary: Quick Reference
 
 | Pitfall                       | Symptom                                       | Fix                            |
@@ -301,6 +323,9 @@ When a hook uses an `id` to manage state, assume the state resets on `id` change
 | State in unmounting component | State lost on navigation                      | Lift state to parent           |
 | Loading on every fetch        | UI flickers                                   | Distinguish initial vs refetch |
 | Hook ID change                | State cleared, race conditions                | Use ref + useEffect            |
+| New first-screen domain       | Boot skeleton drops early                     | Join `isInitialLoadSettled`    |
+| Doc cache + rename            | New same-name doc overwritten by stale cache  | `removeQueries` old doc key    |
+| Delete open doc               | Deleted file re-saved by unmount flush        | Instance-level delete channel  |
 
 ---
 

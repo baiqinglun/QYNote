@@ -5,5 +5,6 @@
 
 pub mod db;
 pub mod files;
+pub mod library;
 pub mod links;
 mod schema;

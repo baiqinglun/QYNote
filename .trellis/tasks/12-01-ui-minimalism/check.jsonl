@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/components.md", "reason": "检查图标按钮语义（button/aria-label/title）与空态规范"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "通用质量检查基线"}

@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/tauri-rust.md", "reason": "Tauri2 命令层契约：sync 5 个新命令、后台任务与事件推送模式（参照 ai://stream）必须遵循"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "错误分层参考（模板遗留，通用思路：网络错误归 AppError::Storage/新增域错误，thin wrapper）"}
+{"file": ".trellis/spec/frontend/react-pitfalls.md", "reason": "设置重构分区组件与 useSync 事件订阅的 React 通用规范"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "通用代码质量标准"}

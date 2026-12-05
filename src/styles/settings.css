@@ -1,0 +1,47 @@
+.settings-dialog__shell {
+  width: min(1040px, calc(100vw - 2rem));
+  height: min(740px, calc(100dvh - 2rem));
+}
+
+.settings-dialog__header { padding: 0.75rem 1.5rem; }
+.settings-dialog__body { flex-direction: row; }
+.settings-dialog__nav {
+  width: 12.5rem;
+  padding: 1rem 0.625rem;
+  border-right-width: 1px;
+  background: hsl(var(--color-bg-rail));
+}
+.settings-dialog__nav-list { display: flex; flex-direction: column; gap: 0.25rem; }
+.settings-dialog__nav-item {
+  display: flex;
+  min-height: 2.5rem;
+  width: 100%;
+  align-items: center;
+  gap: 0.75rem;
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  color: hsl(var(--color-fg-secondary));
+  text-align: left;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+.settings-dialog__nav-item:hover { background: hsl(var(--color-bg-hover)); color: hsl(var(--color-fg)); }
+.settings-dialog__nav-item[aria-current="true"] { background: hsl(var(--color-bg-hover)); color: hsl(var(--color-fg)); font-weight: 600; }
+.settings-dialog__content { padding: 1.75rem 2rem 2.5rem; }
+.settings-dialog__content > :is(section, div) { max-width: 52rem; }
+.settings-dialog__content h3 { font-size: 0.9375rem; font-weight: 600; }
+.settings-dialog__content input:not([type="checkbox"]):not([type="radio"]),
+.settings-dialog__content select { min-height: 2.25rem; }
+.settings-dialog__content input[type="checkbox"] { accent-color: hsl(var(--color-accent)); }
+.settings-sync-form { padding: 1rem; border-radius: 0.625rem; background: hsl(var(--color-bg-list)); border: 1px solid hsl(var(--color-border-subtle)); }
+
+@media (width < 768px) {
+  .settings-dialog__body { flex-direction: column; }
+  .settings-dialog__header { padding: 0.5rem 1rem; }
+  .settings-dialog__nav { width: 100%; padding: 0.5rem; overflow-x: auto; border-right: 0; border-bottom-width: 1px; }
+  .settings-dialog__nav-list { width: max-content; flex-direction: row; }
+  .settings-dialog__nav-item { width: auto; min-height: 2.75rem; white-space: nowrap; }
+  .settings-dialog__content { padding: 1.25rem 1rem 2rem; }
+  .settings-sync-form { padding: 0.875rem; }
+  [data-settings-section]:not([data-settings-section="appearance"]) :is(label.block.space-y-1, div.block.space-y-1) { grid-template-columns: minmax(0, 1fr); }
+  [data-settings-section]:not([data-settings-section="appearance"]) :is(label.block.space-y-1, div.block.space-y-1) > :not(:first-child) { grid-column: 1; }
+}

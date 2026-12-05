@@ -1,7 +1,7 @@
 //! 笔记正文文件读写：临时文件（fsync）、Windows 安全替换、sha256 哈希。
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -16,23 +16,63 @@ pub fn tmp_file_path(notes_dir: &Path, note_id: &str) -> PathBuf {
     notes_dir.join(format!("{note_id}.md.tmp"))
 }
 
-/// 写入临时文件并 fsync：替换正式文件之前，新内容必须已经持久化。
-pub fn write_tmp_fsync(tmp_path: &Path, content: &str) -> std::io::Result<()> {
+/// 笔记版本说明文件路径：`<notes_dir>/<uuid>.info.md`
+pub fn info_file_path(notes_dir: &Path, note_id: &str) -> PathBuf {
+    notes_dir.join(format!("{note_id}.info.md"))
+}
+
+/// 笔记版本说明临时文件路径：`<notes_dir>/<uuid>.info.md.tmp`
+pub fn info_tmp_file_path(notes_dir: &Path, note_id: &str) -> PathBuf {
+    notes_dir.join(format!("{note_id}.info.md.tmp"))
+}
+
+/// 写入临时文件并 fsync（字节流版本，供笔记正文与资料库二进制文件共用）。
+pub fn write_tmp_bytes_fsync(tmp_path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = fs::File::create(tmp_path)?;
-    file.write_all(content.as_bytes())?;
+    file.write_all(bytes)?;
     file.flush()?;
     file.sync_all()
 }
 
+/// 分块流式复制源文件到临时文件并同时计算 SHA-256（fsync 落盘），
+/// 支持任意大小的大文件（无需整文件载入内存）。
+pub fn copy_file_to_tmp_fsync_and_sha256(
+    source_path: &Path,
+    tmp_path: &Path,
+) -> std::io::Result<(u64, String)> {
+    const CHUNK_SIZE: usize = 256 * 1024;
+    let mut reader = fs::File::open(source_path)?;
+    let mut writer = fs::File::create(tmp_path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; CHUNK_SIZE];
+    let mut total: u64 = 0;
+
+    loop {
+        let read_len = reader.read(&mut buf)?;
+        if read_len == 0 {
+            break;
+        }
+        let slice = &buf[..read_len];
+        writer.write_all(slice)?;
+        hasher.update(slice);
+        total += read_len as u64;
+    }
+
+    writer.flush()?;
+    writer.sync_all()?;
+    Ok((total, format!("{:x}", hasher.finalize())))
+}
+
+/// 写入临时文件并 fsync：替换正式文件之前，新内容必须已经持久化。
+pub fn write_tmp_fsync(tmp_path: &Path, content: &str) -> std::io::Result<()> {
+    write_tmp_bytes_fsync(tmp_path, content.as_bytes())
+}
+
 /// 用临时文件替换正式文件。
 ///
-/// Windows 上 `fs::rename` 在目标已存在时会失败，因此先删除旧文件再 rename
-/// （design.md §10）；这一步的中间态由 `pending_file_operations` 记录兜底，
-/// 重启恢复可按哈希收敛。
+/// 临时文件与目标文件位于同一目录。直接替换可避免删除旧文件后
+/// 重命名失败造成目标缺失；失败时保留旧文件供重试或恢复。
 pub fn replace_file(tmp_path: &Path, target_path: &Path) -> std::io::Result<()> {
-    if target_path.exists() {
-        fs::remove_file(target_path)?;
-    }
     fs::rename(tmp_path, target_path)
 }
 
@@ -60,6 +100,15 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_replace_preserves_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("note.md");
+        fs::write(&target, "original").unwrap();
+        assert!(replace_file(&dir.path().join("missing.tmp"), &target).is_err());
+        assert_eq!(fs::read_to_string(target).unwrap(), "original");
+    }
 
     #[test]
     fn sha256_matches_known_vector() {
@@ -113,5 +162,27 @@ mod tests {
             tmp_file_path(dir, "abc"),
             PathBuf::from("D:/lib/notes/abc.md.tmp")
         );
+        assert_eq!(
+            info_file_path(dir, "abc"),
+            PathBuf::from("D:/lib/notes/abc.info.md")
+        );
+        assert_eq!(
+            info_tmp_file_path(dir, "abc"),
+            PathBuf::from("D:/lib/notes/abc.info.md.tmp")
+        );
+    }
+
+    #[test]
+    fn copy_file_to_tmp_fsync_and_sha256_matches_bytes_and_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("big.bin");
+        let tmp = dir.path().join("big.bin.tmp");
+        let payload = b"QYNote streaming copy payload!".repeat(10_000);
+        fs::write(&src, &payload).unwrap();
+
+        let (size, hash) = copy_file_to_tmp_fsync_and_sha256(&src, &tmp).unwrap();
+        assert_eq!(size, payload.len() as u64);
+        assert_eq!(hash, sha256_hex(&payload));
+        assert_eq!(fs::read(&tmp).unwrap(), payload);
     }
 }

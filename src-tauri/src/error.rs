@@ -10,6 +10,9 @@ pub enum AppError {
     #[error("笔记不存在: {0}")]
     NoteNotFound(String),
 
+    #[error("资料文件不存在: {0}")]
+    ResourceNotFound(String),
+
     #[error("版本冲突: 当前版本为 {current_version}")]
     VersionConflict { current_version: i64 },
 
@@ -18,6 +21,15 @@ pub enum AppError {
 
     #[error("输入无效: {0}")]
     InvalidInput(String),
+
+    #[error("AI 服务错误: {0}")]
+    Ai(String),
+
+    #[error("PicGo 图床错误: {0}")]
+    Picgo(String),
+
+    #[error("素材库错误: {0}")]
+    Excallib(String),
 
     #[error("文件读写错误: {0}")]
     Io(#[from] std::io::Error),
@@ -35,9 +47,13 @@ impl AppError {
     fn code(&self) -> &'static str {
         match self {
             AppError::NoteNotFound(_) => "NOTE_NOT_FOUND",
+            AppError::ResourceNotFound(_) => "RESOURCE_NOT_FOUND",
             AppError::VersionConflict { .. } => "VERSION_CONFLICT",
             AppError::Storage(_) => "STORAGE",
             AppError::InvalidInput(_) => "INVALID_INPUT",
+            AppError::Ai(_) => "AI_ERROR",
+            AppError::Picgo(_) => "PICGO_ERROR",
+            AppError::Excallib(_) => "EXCALLIB_ERROR",
             AppError::Io(_) => "IO",
         }
     }

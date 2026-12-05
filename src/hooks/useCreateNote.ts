@@ -10,6 +10,8 @@ export function useCreateNote(): UseMutationResult<NoteDetail, Error, CreateNote
     mutationFn: (input: CreateNoteInput) => api.createNote(input),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["notes"] });
+      void queryClient.invalidateQueries({ queryKey: ["note-cards"] });
+      void queryClient.invalidateQueries({ queryKey: ["tags"] });
     },
   });
 }

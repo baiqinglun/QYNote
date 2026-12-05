@@ -1,13 +1,83 @@
+/* 1. 设计变量与基础样式（CSS @import 须置于 @tailwind 指令之前） */
+@import "./tokens.css";
+@import "./base.css";
+@import "./compact.css";
+@import "./motion.css";
+@import "./workspace.css";
+@import "./settings.css";
+
+/* 2. Tailwind layers */
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-html,
-body,
-#root {
-  height: 100%;
+/* 界面字号独立缩放，笔记正文与编辑器的排版沿用各自设置。 */
+body :is(.text-xs, .text-sm, .text-base, .text-lg, [class~="text-[9px]"], [class~="text-[10px]"], [class~="text-[11px]"], [class~="text-[13px]"]):not(:is(.markdown-prose, .markdown-prose *, .cm-editor, .cm-editor *)) {
+  font-size: calc(var(--interface-font-base) * var(--interface-font-scale));
+}
+body .text-xs { --interface-font-base: 0.75rem; }
+body .text-sm { --interface-font-base: 0.875rem; }
+body .text-base { --interface-font-base: 1rem; }
+body .text-lg { --interface-font-base: 1.125rem; }
+body [class~="text-[9px]"] { --interface-font-base: 9px; }
+body [class~="text-[10px]"] { --interface-font-base: 10px; }
+body [class~="text-[11px]"] { --interface-font-base: 11px; }
+body [class~="text-[13px]"] { --interface-font-base: 13px; }
+@media (min-width: 1024px) {
+  body [class~="lg:text-xs"]:not(:is(.markdown-prose, .markdown-prose *, .cm-editor, .cm-editor *)) {
+    font-size: calc(0.75rem * var(--interface-font-scale));
+  }
 }
 
-body {
-  margin: 0;
+/* 3. 启动骨架屏扫光（12-02-app-skeleton-shimmer） --------------------------- */
+
+/*
+ * .skeleton-shimmer：占位块扫光工具类（AppSkeleton 的占位块统一复用）。
+ * 原理：占位底色之上叠一条居中的高亮渐变带（背景图按 200% 元素宽度铺设），
+ * 动画只改 background-position（在重绘阶段完成），不改宽高 / 位移等几何属性，
+ * 不触发布局重排（D3）；首尾两帧高亮带完全移出元素之外，循环衔接无跳变。
+ */
+.skeleton-shimmer {
+  background-color: hsl(var(--color-bg-subtle));
+  background-image: linear-gradient(
+    90deg,
+    transparent 40%,
+    hsl(var(--color-fg) / 0.05) 47%,
+    hsl(var(--color-fg) / 0.09) 50%,
+    hsl(var(--color-fg) / 0.05) 53%,
+    transparent 60%
+  );
+  background-size: 200% 100%;
+  background-repeat: no-repeat;
+  animation: skeleton-shimmer-sweep 1.4s ease-in-out infinite;
+}
+
+/* 深色主题（D4）：底色随 .dark 变量自动加深，此处仅调低扫光高光透明度避免刺眼 */
+.dark .skeleton-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    transparent 40%,
+    hsl(var(--color-fg) / 0.04) 47%,
+    hsl(var(--color-fg) / 0.07) 50%,
+    hsl(var(--color-fg) / 0.04) 53%,
+    transparent 60%
+  );
+}
+
+/* 扫光 keyframes：background-position 由 200% → -200%，高亮带自左向右扫过一轮（约 1.4s） */
+@keyframes skeleton-shimmer-sweep {
+  from {
+    background-position: 200% 0;
+  }
+
+  to {
+    background-position: -200% 0;
+  }
+}
+
+/* 尊重系统「减少动态效果」偏好（D5）：扫光静止为纯色占位块 */
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-shimmer {
+    animation: none;
+  }
 }

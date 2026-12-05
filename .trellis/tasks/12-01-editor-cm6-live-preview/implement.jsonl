@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/frontend/react-pitfalls.md", "reason": "CM6 React 封装的 effect/清理/受控更新常见坑"}
+{"file": ".trellis/spec/frontend/components.md", "reason": "组件拆分与目录规范（editor/ 子目录）"}
+{"file": ".trellis/spec/frontend/css-design.md", "reason": "CM6 theme 与 Tailwind 设计令牌对齐"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "strict TS 下命令句柄与封装 props 类型"}
+{"file": ".trellis/spec/frontend/hooks.md", "reason": "保存/信号等既有 hooks 消费规范"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "通用代码质量标准"}

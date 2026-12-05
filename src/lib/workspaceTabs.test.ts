@@ -1,0 +1,24 @@
+import { closeDocumentTab, closeDocumentTabs, documentTabKey, openDocumentTab, WORKSPACE_TAB, type DocumentTab } from "./workspaceTabs";
+
+const note: DocumentTab = { kind: "note", id: "one" };
+const canvas: DocumentTab = { kind: "canvas", id: "two" };
+const flowchart: DocumentTab = { kind: "flowchart", id: "three" };
+let tabs = openDocumentTab([], note);
+tabs = openDocumentTab(tabs, canvas);
+tabs = openDocumentTab(tabs, note);
+tabs = openDocumentTab(tabs, flowchart);
+if (tabs.map(documentTabKey).join(",") !== "note:one,canvas:two,flowchart:three") throw new Error("内容应按打开顺序排列，重复打开不能重复创建");
+const inactive = closeDocumentTab(tabs, "flowchart:three", "note:one");
+if (inactive.active !== "flowchart:three" || inactive.tabs.length !== 2) throw new Error("关闭后台标签不应切换当前标签");
+const active = closeDocumentTab(tabs, "canvas:two", "canvas:two");
+if (active.active !== "note:one" || active.tabs.length !== 2) throw new Error("关闭当前标签应激活左侧相邻内容");
+const first = closeDocumentTab(tabs, "note:one", "note:one");
+if (first.active !== "canvas:two") throw new Error("关闭首个内容标签应激活右侧标签");
+const last = closeDocumentTab([note], "note:one", "note:one");
+if (last.active !== WORKSPACE_TAB || last.tabs.length !== 0) throw new Error("关闭最后一个内容标签应回到固定工作区");
+if (documentTabKey({ kind: "canvas", id: "one" }) === documentTabKey(note)) throw new Error("不同类型的同名标识不能冲突");
+const batch = closeDocumentTabs(tabs, "canvas:two", ["note:one", "canvas:two"]);
+if (batch.active !== "flowchart:three" || batch.tabs.length !== 1) throw new Error("批量关闭当前标签应选中剩余的右侧标签");
+const batchInactive = closeDocumentTabs(tabs, "canvas:two", ["note:one", "flowchart:three"]);
+if (batchInactive.active !== "canvas:two" || batchInactive.tabs.length !== 1) throw new Error("批量关闭后台标签应保留当前标签");
+console.log("工作区标签状态测试通过");

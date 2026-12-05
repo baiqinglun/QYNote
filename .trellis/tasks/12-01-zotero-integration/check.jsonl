@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/tauri-rust.md", "reason": "检查 zotero 命令契约、本地服务安全边界（仅 127.0.0.1/body 限制）"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "通用质量检查基线"}
