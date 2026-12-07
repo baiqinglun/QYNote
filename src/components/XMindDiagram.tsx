@@ -14,7 +14,15 @@ import {
   type XMindDirection,
   type XMindNodeBox,
 } from "../lib/xmindLayout";
-import { DIAGRAM_STYLE_OPTIONS, isDiagramStyle, paletteForBranch, type DiagramStyle } from "../lib/diagramStyles";
+import {
+  DIAGRAM_STYLE_OPTIONS,
+  isDiagramStyle,
+  paletteForBranch,
+  softTierFill,
+  softTierText,
+  SOFT_EDGE_COLOR,
+  type DiagramStyle,
+} from "../lib/diagramStyles";
 import type { OutlineNode, NoteSummary } from "../lib/types";
 import { parseInline } from "../lib/markdown";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -48,8 +56,8 @@ const EMPTY_NOTES = new Map<string, NoteSummary>();
 const ignoreNavigation = () => {};
 
 /** Render rich node content through the same safe Markdown renderer used by notes. */
-function DiagramMarkdown({ text, fontSize, root, onHeight }: {
-  text: string; fontSize: number; root: boolean; onHeight: (height: number) => void;
+function DiagramMarkdown({ text, fontSize, root, color, onHeight }: {
+  text: string; fontSize: number; root: boolean; color?: string; onHeight: (height: number) => void;
 }): JSX.Element {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -61,7 +69,7 @@ function DiagramMarkdown({ text, fontSize, root, onHeight }: {
     observer.observe(element);
     return () => observer.disconnect();
   }, [onHeight, text]);
-  return <div ref={ref} className={`diagram-node-markdown${root ? " diagram-node-markdown-root" : ""}`} style={{ fontSize }}>
+  return <div ref={ref} className={`diagram-node-markdown${root ? " diagram-node-markdown-root" : ""}`} style={{ fontSize, color }}>
     <MarkdownPreview content={text} notesById={EMPTY_NOTES} onNavigateNote={ignoreNavigation} />
   </div>;
 }
@@ -75,9 +83,9 @@ const STYLE_STORAGE_KEY = "qynote.flowchart.diagramStyle";
 function readDiagramStyle(): DiagramStyle {
   try {
     const value = window.localStorage.getItem(STYLE_STORAGE_KEY);
-    return isDiagramStyle(value) ? value : "cards";
+    return isDiagramStyle(value) ? value : "soft";
   } catch {
-    return "cards";
+    return "soft";
   }
 }
 
@@ -741,8 +749,8 @@ export function XMindDiagram({
                 key={edge.id}
                 d={edge.path}
                 fill="none"
-                stroke={diagramStyle === "outline" ? "hsl(var(--color-border))" : palette.edge}
-                strokeWidth={diagramStyle === "bubble" ? 2.6 : edge.depth === 1 ? 2.2 : 1.6}
+                stroke={diagramStyle === "soft" ? SOFT_EDGE_COLOR : diagramStyle === "outline" ? "hsl(var(--color-border))" : palette.edge}
+                strokeWidth={diagramStyle === "soft" ? 1.8 : diagramStyle === "bubble" ? 2.6 : edge.depth === 1 ? 2.2 : 1.6}
                 strokeLinecap="round"
               />
             );
@@ -754,9 +762,11 @@ export function XMindDiagram({
             const isRoot = node.depth === 0;
             const isPrimary = node.depth === 1;
             const radius = diagramStyle === "bubble" ? node.height / 2 : diagramStyle === "outline" || diagramStyle === "ink" ? 3 : node.radius;
-            const textColor = isRoot
-              ? "hsl(var(--color-accent-fg))"
-              : "hsl(var(--color-fg))";
+            const textColor = diagramStyle === "soft"
+              ? softTierText(node.depth)
+              : isRoot
+                ? "hsl(var(--color-accent-fg))"
+                : "hsl(var(--color-fg))";
             const totalTextHeight = node.lines.length * node.lineHeight;
             const firstBaselineY =
               node.y +
@@ -774,6 +784,15 @@ export function XMindDiagram({
             const badgeWidth = node.collapsed
               ? Math.max(22, badgeLabel.length * 7 + 10)
               : 16;
+            // soft 圆形雪佛龙按钮的朝向：LR 展开向左 / 折叠向右；TB 展开向上 / 折叠向下
+            const softChevronD =
+              direction === "LR"
+                ? node.collapsed
+                  ? `M ${badgeCx - 2} ${badgeCy - 3.2} L ${badgeCx + 2} ${badgeCy} L ${badgeCx - 2} ${badgeCy + 3.2}`
+                  : `M ${badgeCx + 2} ${badgeCy - 3.2} L ${badgeCx - 2} ${badgeCy} L ${badgeCx + 2} ${badgeCy + 3.2}`
+                : node.collapsed
+                  ? `M ${badgeCx - 3.2} ${badgeCy - 2} L ${badgeCx} ${badgeCy + 2} L ${badgeCx + 3.2} ${badgeCy - 2}`
+                  : `M ${badgeCx - 3.2} ${badgeCy + 2} L ${badgeCx} ${badgeCy - 2} L ${badgeCx + 3.2} ${badgeCy + 2}`;
 
             const isSelected = selectedNodeId === node.id;
             const isDropTarget = dropTargetId === node.id;
@@ -793,7 +812,17 @@ export function XMindDiagram({
                 className="cursor-pointer"
               >
                 <rect x={node.x} y={node.y} width={node.width} height={node.height} fill="transparent" />
-                {(diagramStyle === "outline" || diagramStyle === "ink") && !isRoot ? (
+                {diagramStyle === "soft" ? (
+                  <rect
+                    x={node.x}
+                    y={node.y}
+                    width={node.width}
+                    height={node.height}
+                    rx={node.radius}
+                    ry={node.radius}
+                    fill={softTierFill(node.depth)}
+                  />
+                ) : (diagramStyle === "outline" || diagramStyle === "ink") && !isRoot ? (
                   <rect
                     x={node.x}
                     y={node.y}
@@ -876,7 +905,7 @@ export function XMindDiagram({
                   </g>
                 )}
 
-                {isPrimary && !["bubble", "outline", "ink", "underline"].includes(diagramStyle) ? (
+                {isPrimary && !["bubble", "outline", "ink", "underline", "soft"].includes(diagramStyle) ? (
                   <rect
                     x={node.x}
                     y={node.y}
@@ -925,7 +954,7 @@ export function XMindDiagram({
 
                 {richSizes.has(node.id) ? (
                   <foreignObject x={node.x + 12} y={node.y + 10} width={node.width - 24} height={Math.max(1, node.height - 20)} pointerEvents="none" visibility={edit?.lineIndex === node.lineIndex ? "hidden" : "visible"}>
-                    <DiagramMarkdown text={node.rawText} fontSize={node.fontSize} root={isRoot} onHeight={(height) => updateRichHeight(node.id, height)} />
+                    <DiagramMarkdown text={node.rawText} fontSize={node.fontSize} root={isRoot} color={diagramStyle === "soft" ? softTierText(node.depth) : undefined} onHeight={(height) => updateRichHeight(node.id, height)} />
                   </foreignObject>
                 ) : (
                 <text
@@ -974,31 +1003,57 @@ export function XMindDiagram({
                     }}
                     className="cursor-pointer"
                   >
-                    <rect
-                      x={badgeCx - badgeWidth / 2}
-                      y={badgeCy - 8}
-                      width={badgeWidth}
-                      height={16}
-                      rx={8}
-                      fill={
-                        node.collapsed
-                          ? palette.stroke
-                          : "hsl(var(--color-bg-elevated))"
-                      }
-                      stroke={palette.stroke}
-                      strokeWidth={1.25}
-                    />
-                    <text
-                      x={badgeCx}
-                      y={badgeCy + 3.5}
-                      textAnchor="middle"
-                      fill={node.collapsed ? "#ffffff" : palette.stroke}
-                      fontSize={10}
-                      fontWeight={600}
-                      pointerEvents="none"
-                    >
-                      {badgeLabel}
-                    </text>
+                    {diagramStyle === "soft" ? (
+                      <>
+                        <title>{node.collapsed ? `隐藏 ${node.hiddenDescendantCount} 个后代节点` : "折叠分支"}</title>
+                        <circle
+                          cx={badgeCx}
+                          cy={badgeCy}
+                          r={9.5}
+                          fill="hsl(var(--color-bg-elevated))"
+                          stroke="hsl(var(--color-border))"
+                          strokeWidth={1}
+                          filter={`url(#shadow-${uid})`}
+                        />
+                        <path
+                          d={softChevronD}
+                          fill="none"
+                          stroke="hsl(var(--color-fg-secondary))"
+                          strokeWidth={1.6}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          pointerEvents="none"
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <rect
+                          x={badgeCx - badgeWidth / 2}
+                          y={badgeCy - 8}
+                          width={badgeWidth}
+                          height={16}
+                          rx={8}
+                          fill={
+                            node.collapsed
+                              ? palette.stroke
+                              : "hsl(var(--color-bg-elevated))"
+                          }
+                          stroke={palette.stroke}
+                          strokeWidth={1.25}
+                        />
+                        <text
+                          x={badgeCx}
+                          y={badgeCy + 3.5}
+                          textAnchor="middle"
+                          fill={node.collapsed ? "#ffffff" : palette.stroke}
+                          fontSize={10}
+                          fontWeight={600}
+                          pointerEvents="none"
+                        >
+                          {badgeLabel}
+                        </text>
+                      </>
+                    )}
                   </g>
                 ) : null}
               </g>
@@ -1035,7 +1090,11 @@ export function XMindDiagram({
               height: editBox.height,
               fontSize: editBox.fontSize,
               fontWeight: editBox.depth <= 1 ? 600 : 500,
-              color: editBox.depth === 0 ? "hsl(var(--color-accent-fg))" : "hsl(var(--color-fg))",
+              color: diagramStyle === "soft"
+                ? softTierText(editBox.depth)
+                : editBox.depth === 0
+                  ? "hsl(var(--color-accent-fg))"
+                  : "hsl(var(--color-fg))",
             }}
           />
         ) : null}

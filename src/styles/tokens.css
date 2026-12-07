@@ -39,6 +39,15 @@
   --color-danger-soft: 0 80% 95%;
   --color-highlight: 48 96% 78%;
 
+  /* 思维导图「清新层级」：按节点层级淡色填充 */
+  --diagram-soft-root: 243 68% 84%;
+  --diagram-soft-root-fg: 248 45% 26%;
+  --diagram-soft-primary: 214 80% 82%;
+  --diagram-soft-primary-fg: 214 60% 24%;
+  --diagram-soft-child: 152 45% 76%;
+  --diagram-soft-child-fg: 152 50% 22%;
+  --diagram-soft-edge: 216 70% 72%;
+
   /* 排版、圆角与动效 */
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --interface-font-family: var(--font-sans);
@@ -102,6 +111,14 @@
   --color-danger: 0 78% 66%;
   --color-danger-soft: 0 42% 21%;
   --color-highlight: 42 58% 28%;
+
+  --diagram-soft-root: 248 30% 32%;
+  --diagram-soft-root-fg: 248 55% 88%;
+  --diagram-soft-primary: 214 32% 30%;
+  --diagram-soft-primary-fg: 214 60% 88%;
+  --diagram-soft-child: 152 24% 28%;
+  --diagram-soft-child-fg: 152 40% 86%;
+  --diagram-soft-edge: 216 38% 58%;
 
   --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.25);
   --shadow-md: 0 6px 16px -4px rgb(0 0 0 / 0.35);

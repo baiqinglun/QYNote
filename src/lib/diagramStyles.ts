@@ -1,4 +1,4 @@
-export type DiagramStyle = "cards" | "bubble" | "outline" | "forest" | "ocean" | "sunset" | "ink" | "underline";
+export type DiagramStyle = "soft" | "cards" | "bubble" | "outline" | "forest" | "ocean" | "sunset" | "ink" | "underline";
 
 export interface BranchPalette {
   stroke: string;
@@ -7,6 +7,7 @@ export interface BranchPalette {
 }
 
 export const DIAGRAM_STYLE_OPTIONS: { value: DiagramStyle; label: string }[] = [
+  { value: "soft", label: "清新层级" },
   { value: "cards", label: "彩色卡片" },
   { value: "bubble", label: "圆角气泡" },
   { value: "outline", label: "简约线框" },
@@ -18,6 +19,7 @@ export const DIAGRAM_STYLE_OPTIONS: { value: DiagramStyle; label: string }[] = [
 ];
 
 const COLORS: Record<DiagramStyle, readonly string[]> = {
+  soft: ["hsl(var(--diagram-soft-edge))"],
   cards: ["#6366f1", "#10b981", "#f59e0b", "#ec4899", "#0ea5e9", "#8b5cf6"],
   bubble: ["#6366f1", "#10b981", "#f59e0b", "#ec4899", "#0ea5e9", "#8b5cf6"],
   outline: ["#64748b"],
@@ -37,3 +39,20 @@ export function paletteForBranch(style: DiagramStyle, branchIndex: number): Bran
   const stroke = colors[Math.abs(branchIndex) % colors.length] ?? colors[0] ?? "#6366f1";
   return { stroke, softFill: `${stroke}21`, edge: `${stroke}ad` };
 }
+
+/** soft「清新层级」按节点层级取填充色：根淡紫 / 一级淡蓝 / 二级及更深薄荷绿。 */
+export function softTierFill(depth: number): string {
+  if (depth === 0) return "hsl(var(--diagram-soft-root))";
+  if (depth === 1) return "hsl(var(--diagram-soft-primary))";
+  return "hsl(var(--diagram-soft-child))";
+}
+
+/** soft「清新层级」按节点层级取文字色（深浅色主题由 CSS 变量切换）。 */
+export function softTierText(depth: number): string {
+  if (depth === 0) return "hsl(var(--diagram-soft-root-fg))";
+  if (depth === 1) return "hsl(var(--diagram-soft-primary-fg))";
+  return "hsl(var(--diagram-soft-child-fg))";
+}
+
+/** soft「清新层级」统一连线色。 */
+export const SOFT_EDGE_COLOR = "hsl(var(--diagram-soft-edge))";
