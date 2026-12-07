@@ -170,6 +170,55 @@ store 层：新建→列表→保存→改名→删除全链路、`-2` 去重、
 
 #### Correct — scan/validate/conflict 三处同批落地并各配一个测试
 
+### 补充（diary 变体，learned 2026-12-07）：文件名即主键 + 域内子目录子存储
+
+- **文件名即主键的域**（`diary/YYYY-MM-DD.md`，一天一篇）：无需 `-2` 去重——主键即文件名，保存即覆盖；主键格式校验（日期正则 + NaiveDate）必须先于任何路径构造。
+- **域内子目录子存储**（`diary/templates/`）合法：scan 递归收录、conflict 副本按**更深前缀**留在原子目录（`diary/templates/conflict-<uuid>.md`，先于 `diary/` 分支判断）；主列表命令必须显式排除子目录与非主键文件名（容错跳过，不报错）。
+- 子存储与主键条目分离命名空间：模板重名才走 sanitize + `-2`；条目日期键天然唯一。
+
+## Scenario: single-file collection domain（todos/todos.json，learned 2026-12-07）
+
+### 1. Scope / Trigger
+
+新建「单文件集合域」——一个自包含 JSON 文件承载全部条目 + 少量命令 + 前端视图——时适用。权威先例：`todos/`（`todos.json`，任务 12-07-todo-feature）。与 per-item 文件域（diary/flowcharts/sketches：条目各占一个文件）的差异：list/upsert/delete 全量读写同一 JSON，原子写一次落盘。
+
+### 2. Signatures
+
+```rust
+todos_list() -> Vec<TodoItem>                          // 缺文件 → []；排序 date asc（null 最后）+ createdAt asc
+todos_upsert(input: UpsertTodoInput) -> Vec<TodoItem>  // id None/空 → 创建；否则按 id 更新；返回排序后全量列表
+todos_delete(id: String) -> DeleteResult               // 幂等；id 非 UUID → InvalidInput（先于文件访问）
+```
+
+### 3. Contracts
+
+- **损坏文件绝不做假空**：文件存在但 JSON 解析失败 → `AppError::Storage` 指名文件。若静默返回 `[]`，下一次 upsert 会整表覆盖 = 静默清库。
+- **写入前整表重新校验**（校验先于任何文件 IO）：文件中历史条目含非法字段 → `InvalidInput` 指名条目 id，拒绝写（fail-safe：文件原字节不动）。
+- updatedAt 由 store 生成（ms epoch）；单文件原子写同域规范（tmp + fsync + `files::replace_file`）。
+- sync 三处同 per-item 域：scan `<dir>/*.json`（meta=None，跳 .tmp）、`validate_sync_path` 放行 `<dir>/` 前缀、conflict 副本 `<dir>/conflict-<uuid>.json`。
+
+### 4. Validation & Error Matrix
+
+| Condition | Result |
+| --- | --- |
+| todos.json 缺失 | 空列表 |
+| todos.json JSON 损坏 | `Storage`（指名文件；upsert 同样拒绝并保留原文件） |
+| 入参非法（空标题/坏 type/坏 date/坏 id） | `InvalidInput`，先于任何读写 |
+| 更新不存在的 id | `InvalidInput`（message: todo not found） |
+| 删除不存在 id | `{ deleted: false }` |
+
+### 5. Tests Required
+
+list 三态（缺失/正常/**损坏 → Storage 且后续 upsert 保留原字节**）；upsert 创建-更新-非法入参矩阵（断言 `!dir.exists()` 即未触碰文件系统）；删除幂等 + 非 UUID；原子写无 `.tmp` 残留；排序断言；serde 枚举（kebab-case）往返 + 未知值拒绝。
+
+### 6. Wrong vs Correct
+
+#### Wrong — 损坏 JSON 时 list 返回 `[]`（假空）
+
+后续任何 upsert 都会以「空 + 新条目」覆盖整文件，用户数据静默丢失。
+
+#### Correct — 解析失败返回 `Storage` 指名文件；upsert 前整表校验、失败即拒写
+
 ## Project-specific gotchas (learned 2026-11-30)
 
 ### Resource sync filters
@@ -193,3 +242,10 @@ verify transferred bytes against the manifest before accepting them.
 
 > **Warning**: rustup installs to `%USERPROFILE%\.cargo\bin` but already-open shells don't get
 > the PATH update: `export PATH="/c/Users/bql/.cargo/bin:$PATH"` before cargo/rustc.
+
+> **Warning**: 并行 cargo 会话（多个代理/任务同时跑测试、或开发版应用 `qynote.exe` 在运行）会争抢共享
+> `target\debug` 的测试可执行文件 → 链接期 LNK1104。测试一律用隔离目标目录：
+> `CARGO_TARGET_DIR=target/<name> cargo test`（目录置于被 git 忽略的 `target/` 下）。
+> 另外 `mcp::tools::tests::read_resource_text_web_item_returns_title_url_description` 会抓取真实外网
+> URL，离线/受限网络环境必然挂起（表现为全量套件卡死）——离线复跑全量时用
+> `cargo test -- --skip read_resource_text_web_item_returns_title_url_description`，联网环境再补验。
