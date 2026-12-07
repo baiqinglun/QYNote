@@ -35,3 +35,26 @@
 - esbuild postinstall 被 npm allow-scripts 策略跳过（本次未影响 build）；如后续构建异常可 `npm approve-scripts esbuild`。
 - 里程碑 2 遗留接口已就位：`note_links.target` 无 FK（保留失效链接）、`properties`/`saved_views` 表已建未接 UI。
 
+
+
+## Session 1: 日记与待办功能：规划、并行实施、检查与提交
+<!-- trellis-session: v=2 fp=cd7e1f20a342eff0 -->
+
+**Date**: 2026-12-07
+**Task**: 日记与待办功能：规划、并行实施、检查与提交
+**Branch**: `main`
+
+### Summary
+
+两个功能全程并行交付：日记域（diary/YYYY-MM-DD.md 一天一篇 + templates 子存储 + 占位符模板 + 左下角日历）与待办域（todos/todos.json 单文件 + 四象限彩色类型 + 日期关联）。双 trellis-implement 并行（前后端文件集不相交），隔离 CARGO_TARGET_DIR 解决并行 cargo LNK1104 争锁，定位 mcp live-URL 测试离线挂起根因。双 trellis-check PASS（AC 全过）。功能提交 3507a5a（26 文件 +4339），spec 更新 5f2dd3c（单文件集合域场景 + 并行 cargo/离线测试警告）。web-resource 任务脏文件保持未动；全量套件 2 失败属其既有代码，待其自身流程修复。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `3507a5a` | feat: 日记与待办——独立文件域、四象限待办、左下角日历 |
+| `5f2dd3c` | docs(trellis): 后端 spec 新增单文件集合域场景与并行 cargo/离线测试注意事项 |
+
+### Status
+
+[OK] **Completed**
