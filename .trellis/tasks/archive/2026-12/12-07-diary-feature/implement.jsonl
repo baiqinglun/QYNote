@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/backend/tauri-rust.md", "reason": "权威契约：file-based domain 场景（七命令/接线清单/sync 三处+测试）、IPC camelCase、原子写、PATH 注意事项"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "强制质量规则：无非空断言、显式类型、命名与提交格式"}
+{"file": ".trellis/spec/frontend/react-pitfalls.md", "reason": "React 陷阱：useState 函数包装、useMemo、初始加载与 refetch 区分——日历与自动保存相关"}

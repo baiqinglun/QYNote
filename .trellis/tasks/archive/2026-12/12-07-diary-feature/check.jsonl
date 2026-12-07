@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/tauri-rust.md", "reason": "检查矩阵：file-based domain 必接 sync 三处且各配测试；日期校验须在路径构造前；原子写无 .tmp 残留"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "检查清单：非空断言、显式类型、错误处理、命名、提交信息格式"}

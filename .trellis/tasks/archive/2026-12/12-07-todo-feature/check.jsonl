@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/tauri-rust.md", "reason": "检查矩阵：sync 三处+测试、校验先于文件操作、原子写无 .tmp"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "检查清单：非空断言、显式类型、错误处理"}
