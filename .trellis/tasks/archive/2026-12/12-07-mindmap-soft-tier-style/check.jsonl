@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/quality.md", "reason": "前端质量标准，检查实现是否符合"}
+{"file": ".trellis/spec/frontend/react-pitfalls.md", "reason": "检查组件改动是否踩坑"}
