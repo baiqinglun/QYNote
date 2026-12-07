@@ -147,6 +147,14 @@ module.exports = {
 };
 ```
 
+### Convention: SVG 图形用 HSL 三元组 CSS 变量适配深浅色（2026-12-07 思维导图 soft 样式）
+
+**What**: SVG 元素（rect/path/circle 的 fill/stroke）需要随深浅色主题切换时，不要在 TS 里检测主题，而是把颜色定义为 `:root` / `.dark` 两套 HSL 三元组变量（tokens.css），TS 侧返回 `"hsl(var(--xxx))"` 字符串。参考 `--diagram-soft-*`（根/一级/深层三档填充 + 文字 + 连线色）与 `softTierFill()/softTierText()`。
+
+**Why**: CSS 变量在 SVG 属性里同样生效且随 `.dark` class 自动切换，零 JS、零重渲染；TS 侧无法直接读出计算色值，硬编码 hex 则深色模式必然漏配。
+
+**Gotcha**: `diagramStyles.ts` 的 `paletteForBranch` 用 `${stroke}21` 拼 hex alpha 后缀生成 softFill/edge——对 `hsl(var(...))` 形式的色值会产出非法颜色串（浏览器静默忽略）。新增按 CSS 变量取色的样式（如 soft）时，**不要把它的色值喂给 `paletteForBranch` 的消费路径**，需在组件里对 `hsl(var(--color-border))` 等变量色或专用常量（如 `SOFT_EDGE_COLOR`）走独立分支，并用 `diagramStyle === "soft"` 前置条件与既有样式分支互斥收口。
+
 ---
 
 ## CSS Class Naming Convention (BEM)
