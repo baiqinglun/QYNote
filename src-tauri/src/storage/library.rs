@@ -18,7 +18,8 @@ const DEFAULT_FOLDER_NAME: &str = "QYNote";
 
 /// 库目录布局：root 下 `notes/` 正文目录、`resources/` 资料库目录、
 /// `ai-memory/` AI 记忆目录、`flowcharts/` 流程图目录、`templates/` 笔记模板
-/// 目录、`sketches/` 手绘白板目录与 `qynote.db`。
+/// 目录、`sketches/` 手绘白板目录、`diary/` 日记目录、`todos/` 待办目录
+/// 与 `qynote.db`。
 #[derive(Clone, Debug)]
 pub struct LibraryPaths {
     pub root: PathBuf,
@@ -28,6 +29,8 @@ pub struct LibraryPaths {
     pub flowcharts_dir: PathBuf,
     pub templates_dir: PathBuf,
     pub sketches_dir: PathBuf,
+    pub diary_dir: PathBuf,
+    pub todos_dir: PathBuf,
     pub db_path: PathBuf,
 }
 
@@ -39,6 +42,8 @@ impl LibraryPaths {
         let flowcharts_dir = root.join("flowcharts");
         let templates_dir = root.join("templates");
         let sketches_dir = root.join("sketches");
+        let diary_dir = root.join("diary");
+        let todos_dir = root.join("todos");
         let db_path = root.join("qynote.db");
         Self {
             root,
@@ -48,6 +53,8 @@ impl LibraryPaths {
             flowcharts_dir,
             templates_dir,
             sketches_dir,
+            diary_dir,
+            todos_dir,
             db_path,
         }
     }
@@ -690,6 +697,15 @@ mod tests {
         fs::write(rt.paths.templates_dir.join("t1.md"), "template-body").unwrap();
         fs::create_dir_all(&rt.paths.sketches_dir).unwrap();
         fs::write(rt.paths.sketches_dir.join("s1.excalidraw"), "sketch-body").unwrap();
+        fs::create_dir_all(rt.paths.diary_dir.join("templates")).unwrap();
+        fs::write(rt.paths.diary_dir.join("2026-12-07.md"), "diary-body").unwrap();
+        fs::write(
+            rt.paths.diary_dir.join("templates").join("晨间复盘.md"),
+            "template-body",
+        )
+        .unwrap();
+        fs::create_dir_all(&rt.paths.todos_dir).unwrap();
+        fs::write(rt.paths.todos_dir.join("todos.json"), r#"[{"id":"11111111-2222-4333-8444-555555555555","title":"待办正文","done":false,"type":"normal","date":null,"createdAt":1,"updatedAt":1}]"#).unwrap();
         fs::create_dir_all(old_root.join("custom-dir")).unwrap();
         fs::write(old_root.join("custom-dir").join("hello.txt"), "custom-data").unwrap();
 
@@ -725,8 +741,21 @@ mod tests {
             "sketch-body"
         );
         assert_eq!(
+            fs::read_to_string(new_root.join("diary").join("2026-12-07.md")).unwrap(),
+            "diary-body"
+        );
+        assert_eq!(
+            fs::read_to_string(new_root.join("diary").join("templates").join("晨间复盘.md"))
+                .unwrap(),
+            "template-body"
+        );
+        assert_eq!(
             fs::read_to_string(new_root.join("custom-dir").join("hello.txt")).unwrap(),
             "custom-data"
+        );
+        assert_eq!(
+            fs::read_to_string(new_root.join("todos").join("todos.json")).unwrap(),
+            r#"[{"id":"11111111-2222-4333-8444-555555555555","title":"待办正文","done":false,"type":"normal","date":null,"createdAt":1,"updatedAt":1}]"#
         );
 
         // 旧目录内已迁移的文件、数据库与空目录均已清理
@@ -740,6 +769,8 @@ mod tests {
             "flowcharts",
             "templates",
             "sketches",
+            "diary",
+            "todos",
             "custom-dir",
         ] {
             assert!(

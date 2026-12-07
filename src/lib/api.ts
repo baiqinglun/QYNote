@@ -9,6 +9,7 @@ import {
   AppError,
   type AddResourceFromPathInput,
   type AddResourceInput,
+  type AddWebResourceInput,
   type AiAgentStartInput,
   type AiConfig,
   type AiChatSummary,
@@ -28,6 +29,10 @@ import {
   type CanvasStrokesGetInput,
   type CanvasUpsertItemsInput,
   type CreateNoteInput,
+  type DiaryDeleteResult,
+  type DiaryEntry,
+  type DiaryEntryMeta,
+  type DiaryTemplate,
   type FlowchartDeleteResult,
   type FlowchartDoc,
   type FlowchartFileNameResult,
@@ -56,6 +61,8 @@ import {
   type PipelineSaveInput,
   type RecoveryReport,
   type RenameTagOutcome,
+  type SaveDiaryInput,
+  type SaveDiaryTemplateInput,
   type ResourceCategory,
   type ResourceItem,
   type ResourcePreview,
@@ -70,8 +77,12 @@ import {
   type TagUsage,
   type TemplateDeleteResult,
   type TemplateUpsertInput,
+  type TodoDeleteResult,
+  type TodoItem,
   type UpdateResourceInput,
   type UpdateRevisionSummaryInput,
+  type UpdateWebResourceInput,
+  type UpsertTodoInput,
   type AppErrorPayload,
   type SaveSyncConfigInput,
   type SyncConfigPublic,
@@ -201,6 +212,16 @@ export const api = {
   },
   updateResource(input: UpdateResourceInput): Promise<ResourceItem> {
     return call<ResourceItem>("update_resource", { input });
+  },
+  addWebResource(input: AddWebResourceInput): Promise<ResourceItem> {
+    return call<ResourceItem>("add_web_resource", { input });
+  },
+  updateWebResource(input: UpdateWebResourceInput): Promise<ResourceItem> {
+    return call<ResourceItem>("update_web_resource", { input });
+  },
+  /** 自动识别网页标题；失败/未识别返回 null（镜像后端 Option<String>） */
+  fetchWebPageTitle(url: string): Promise<string | null> {
+    return call<string | null>("fetch_web_page_title", { url });
   },
   deleteResource(id: string): Promise<void> {
     return call<void>("delete_resource", { id });
@@ -540,6 +561,53 @@ export const api = {
   },
   saveSavedFilters(filters: SavedFilter[]): Promise<SavedFilter[]> {
     return call<SavedFilter[]>("save_saved_filters", { filters });
+  },
+  /** 日记列表（diary_list，仅顶层 YYYY-MM-DD.md，按日期排序） */
+  diaryList(): Promise<DiaryEntryMeta[]> {
+    return call<DiaryEntryMeta[]>("diary_list");
+  },
+  /** 单篇日记；不存在返回 exists=false + 空 content（不抛错） */
+  diaryGet(entryDate: string): Promise<DiaryEntry> {
+    return call<DiaryEntry>("diary_get", { entryDate });
+  },
+  /** 保存日记（同日重复保存即覆盖；后端入参为嵌套 `{ input }`，契约见 commands/diary.rs） */
+  diarySave(input: SaveDiaryInput): Promise<DiaryEntryMeta> {
+    return call<DiaryEntryMeta>("diary_save", { input });
+  },
+  /** 删除日记；不存在返回 { deleted: false }，幂等 */
+  diaryDelete(entryDate: string): Promise<DiaryDeleteResult> {
+    return call<DiaryDeleteResult>("diary_delete", { entryDate });
+  },
+  /** 日记模板列表（diary_templates_list，按文件名排序） */
+  diaryTemplatesList(): Promise<DiaryTemplate[]> {
+    return call<DiaryTemplate[]>("diary_templates_list");
+  },
+  /** 保存日记模板（重名由后端 -2 处理；后端入参为嵌套 `{ input }`） */
+  diaryTemplatesSave(input: SaveDiaryTemplateInput): Promise<DiaryTemplate> {
+    return call<DiaryTemplate>("diary_templates_save", { input });
+  },
+  /** 改名日记模板（冲突自动 -2，返回最终名） */
+  diaryTemplatesRename(name: string, newName: string): Promise<DiaryTemplate> {
+    return call<DiaryTemplate>("diary_templates_rename", { name, newName });
+  },
+  /** 删除日记模板；不存在返回 { deleted: false }，幂等 */
+  diaryTemplatesDelete(name: string): Promise<DiaryDeleteResult> {
+    return call<DiaryDeleteResult>("diary_templates_delete", { name });
+  },
+  /** 待办列表（todos_list，date 升序 null 最后 + createdAt 排序） */
+  todosList(): Promise<TodoItem[]> {
+    return call<TodoItem[]>("todos_list");
+  },
+  /**
+   * 新建 / 更新待办（后端入参为嵌套 `{ input }`，契约见 design.md §2.4；
+   * id null = 新建）。返回排序后全量列表，调用方一次覆盖本地缓存。
+   */
+  todosUpsert(input: UpsertTodoInput): Promise<TodoItem[]> {
+    return call<TodoItem[]>("todos_upsert", { input });
+  },
+  /** 删除待办（幂等）；不存在返回 { deleted: false } */
+  todosDelete(id: string): Promise<TodoDeleteResult> {
+    return call<TodoDeleteResult>("todos_delete", { id });
   },
 };
 

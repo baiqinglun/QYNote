@@ -823,3 +823,47 @@ export function ScreenShotIcon(props: IconProps): JSX.Element {
     </Svg>
   );
 }
+
+/** 网页资源：地球（经纬球面），用于资料库 web 分类图标。 */
+export function GlobeIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3 12h18" />
+      <path d="M12 3a13.5 13.5 0 0 0 0 18a13.5 13.5 0 0 0 0-18" />
+    </Svg>
+  );
+}
+
+/** 音频资源：音符，用于资料库 audio 分类图标。 */
+export function MusicIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <path d="M9 18V6l11-2v12" />
+      <circle cx="6.5" cy="18.5" r="2.5" />
+      <circle cx="17.5" cy="16.5" r="2.5" />
+    </Svg>
+  );
+}
+
+/** 日记：摊开的书页 + 笔尖（diary 域导航入口）。 */
+export function DiaryIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <path d="M12 6.5c-1.8-1.4-4.2-2-7-2v13c2.8 0 5.2.6 7 2 1.8-1.4 4.2-2 7-2v-13c-2.8 0-5.2.6-7 2Z" />
+      <path d="M12 6.5v13" />
+      <path d="M7.5 9.5h2M7.5 12.5h2" />
+    </Svg>
+  );
+}
+
+/** 待办：勾选方框 + 条目横线（todos 域导航入口，区别于编辑器工具条的 CheckSquareIcon）。 */
+export function TodoIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="4.5" width="6.5" height="6.5" rx="1.5" />
+      <path d="m4.5 7.75 1.5 1.5 2.5-2.5" />
+      <path d="M13 7.5h8M3 15h18M3 19h13" />
+    </Svg>
+  );
+}

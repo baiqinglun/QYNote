@@ -68,7 +68,9 @@ export type WorkspaceSection =
   | "tags"
   | "pipelines"
   | "flowcharts"
-  | "sketches";
+  | "sketches"
+  | "diary"
+  | "todos";
 
 /** 流程图工作视图双模式（流程图渲染 / 大纲树编辑，同源数据） */
 export type FlowchartMode = "diagram" | "outline";
@@ -97,10 +99,11 @@ export type ResourceSortOrder = "updatedDesc" | "nameAsc" | "sizeDesc";
 export const RESOURCE_CATEGORY_LABELS: Record<ResourceCategory, string> = {
   document: "文档",
   image: "图片",
-  code: "代码",
-  media: "音视频",
+  audio: "音频",
+  video: "视频",
   archive: "压缩包",
   other: "其他",
+  web: "网页",
 };
 
 export const RESOURCE_CATEGORY_OPTIONS: { value: ResourceCategory; label: string }[] = (

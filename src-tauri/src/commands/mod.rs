@@ -2,6 +2,7 @@
 
 pub mod ai;
 pub mod canvas;
+pub mod diary;
 pub mod excallibs;
 pub mod filters;
 pub mod flowcharts;
@@ -15,4 +16,5 @@ pub mod resources;
 pub mod sketches;
 pub mod sync;
 pub mod templates;
+pub mod todos;
 pub mod zotero;

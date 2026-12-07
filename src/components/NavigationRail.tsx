@@ -1,11 +1,14 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { formatFullLocalTime } from "../lib/format";
 import type { KindFilter, WorkspaceSection } from "../lib/constants";
 import type { SavedFilter } from "../lib/noteFilters";
-import type { NoteKind, SyncProgressEvent } from "../lib/types";
+import type { NoteKind, SyncProgressEvent, TodoItem } from "../lib/types";
+import { useDiaryList } from "../hooks/useDiary";
+import { useTodos } from "../hooks/useTodos";
 import { useSyncNow, useSyncProgress, useSyncStatus } from "../hooks/useSync";
 import type { ThemeMode } from "../hooks/useTheme";
+import { CalendarWidget } from "./diary/CalendarWidget";
 import {
   BrandMark,
   CardIcon,
@@ -13,6 +16,7 @@ import {
   ChevronDownIcon,
   CopyIcon,
   DiagramIcon,
+  DiaryIcon,
   DocumentIcon,
   EditIcon,
   FilterIcon,
@@ -28,6 +32,7 @@ import {
   SunIcon,
   TableIcon,
   TagIcon,
+  TodoIcon,
   TrashIcon,
   UploadIcon,
 } from "./Icons";
@@ -54,6 +59,10 @@ interface NavigationRailProps {
   canvasesCount: number;
   flowchartsCount: number;
   sketchesCount: number;
+  /** 是否渲染底部日历（桌面 rail 专用，移动端 CompactDialog 不放，v1） */
+  showCalendar: boolean;
+  /** 日历点击日期：切换到日记视图并定位该日期（无则进入新建态） */
+  onDiaryDateSelect: (date: string) => void;
   onCreateCanvas: () => void;
   savedFilters: SavedFilter[];
   activeFilterId: string | null;
@@ -432,6 +441,8 @@ export function NavigationRail({
   canvasesCount,
   flowchartsCount,
   sketchesCount,
+  showCalendar,
+  onDiaryDateSelect,
   onCreateCanvas,
   savedFilters,
   activeFilterId,
@@ -457,6 +468,33 @@ export function NavigationRail({
 }: NavigationRailProps): JSX.Element {
   const isNoteView = activeSection === "notes";
   const isDirectNoteView = isNoteView && activeFilterId === null;
+  const diaryListQuery = useDiaryList();
+  /** 日历标记点数据源：有日记的日期集合（保存/删除后随列表失效自动刷新） */
+  const diaryEntries = useMemo(() => {
+    const map = new Map<string, true>();
+    for (const item of diaryListQuery.data ?? []) {
+      map.set(item.entryDate, true);
+    }
+    return map;
+  }, [diaryListQuery.data]);
+  /** 日历待办色块数据源：rail 常驻日历，todos 查询始终开启（保存后随缓存即时更新） */
+  const todosQuery = useTodos();
+  /** 该日待办列表（键 YYYY-MM-DD；无日期待办不进日历） */
+  const todosByDate = useMemo(() => {
+    const map = new Map<string, TodoItem[]>();
+    for (const todo of todosQuery.data ?? []) {
+      if (todo.date === null) {
+        continue;
+      }
+      const list = map.get(todo.date);
+      if (list !== undefined) {
+        list.push(todo);
+      } else {
+        map.set(todo.date, [todo]);
+      }
+    }
+    return map;
+  }, [todosQuery.data]);
   return (
     <nav
       aria-label="笔记库导航"
@@ -663,6 +701,20 @@ export function NavigationRail({
             icon={<PipelineIcon size={15} />}
             onClick={() => onSelectSection("pipelines")}
           />
+          <NavItem
+            active={activeSection === "diary"}
+            label="日记"
+            title="按日期写日记；左下角日历可定位有日记的日期"
+            icon={<DiaryIcon size={15} />}
+            onClick={() => onSelectSection("diary")}
+          />
+          <NavItem
+            active={activeSection === "todos"}
+            label="待办"
+            title="四象限待办清单；左下角日历显示待办色块"
+            icon={<TodoIcon size={15} />}
+            onClick={() => onSelectSection("todos")}
+          />
         </div>
 
         <div className="mx-1.5 my-2 h-px bg-border-subtle" aria-hidden="true" />
@@ -697,6 +749,11 @@ export function NavigationRail({
           </div>
         </div>
       </div>
+
+      {/* 底部固定区：当月日历（滚动列表之下、页脚图标之上；仅桌面 rail，v1） */}
+      {showCalendar ? (
+        <CalendarWidget entries={diaryEntries} onSelectDate={onDiaryDateSelect} todosByDate={todosByDate} />
+      ) : null}
 
       {/* 底部：库状态与功能图标区 */}
       <div className="flex items-center justify-between border-t border-border-subtle px-2.5 py-1.5">

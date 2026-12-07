@@ -188,14 +188,15 @@ export class AppError extends Error {
 /** 编辑器状态条消息 */
 export type SaveStatus = { level: "ok" | "error"; text: string };
 
-/** 资料库文件分类（ResourceCategory） */
+/** 资料库文件分类（ResourceCategory）；web 为网页收藏（`<id>.web` 载体文件 + DB 行） */
 export type ResourceCategory =
   | "document"
   | "image"
-  | "code"
-  | "media"
+  | "audio"
+  | "video"
   | "archive"
-  | "other";
+  | "other"
+  | "web";
 
 /** 资料库文件条目（ResourceItem） */
 export interface ResourceItem {
@@ -211,6 +212,8 @@ export interface ResourceItem {
   createdAt: string;
   updatedAt: string;
   sourcePath?: string | null;
+  /** 网页地址；仅 category = web 的条目有值，文件型恒为空串 */
+  url: string;
 }
 
 /** add_resource 入参（AddResourceInput） */
@@ -235,6 +238,23 @@ export interface AddResourceFromPathInput {
 export interface UpdateResourceInput {
   id: string;
   name: string;
+  description: string;
+  tags?: string[];
+}
+
+/** add_web_resource 入参：新增网页收藏（AddWebResourceInput） */
+export interface AddWebResourceInput {
+  title: string;
+  url: string;
+  description?: string;
+  tags?: string[];
+}
+
+/** update_web_resource 入参：tags 省略时保留现有标签（UpdateWebResourceInput） */
+export interface UpdateWebResourceInput {
+  id: string;
+  title: string;
+  url: string;
   description: string;
   tags?: string[];
 }
@@ -523,7 +543,14 @@ export interface CanvasDeleteStrokesResult {
 
 /** 同步冲突策略（ConflictStrategy）：保留冲突副本 | 最新覆盖 */
 export type ConflictStrategy = "preserveCopy" | "latestWins";
-export type ResourceSyncCategory = "document" | "image" | "code" | "media" | "archive" | "other";
+export type ResourceSyncCategory =
+  | "document"
+  | "image"
+  | "audio"
+  | "video"
+  | "archive"
+  | "other"
+  | "web";
 export type ResourceSyncRules = Record<ResourceSyncCategory, { enabled: boolean; maxSizeMb: number }>;
 
 /** get_sync_config 返回的同步配置公开形态（SyncConfigPublic，sk 永不回传） */
@@ -922,4 +949,94 @@ export interface McpConfigPublic {
 export interface McpConfigInput {
   enabled: boolean;
   port: number;
+}
+
+// ---------------------------------------------------------------------------
+// 日记（diary 域：一天一篇的纯文件 markdown 存储，camelCase 契约见任务
+// design.md §2.3）：文件存于库根 diary/<YYYY-MM-DD>.md，文件名即日期；
+// 模板存于 diary/templates/<模板名>.md，文件名即模板名，均无 frontmatter。
+// ---------------------------------------------------------------------------
+
+/** 日记列表项（DiaryEntryMeta）：diary_list 返回，仅顶层日期文件 */
+export interface DiaryEntryMeta {
+  /** 条目日期（YYYY-MM-DD，与文件名一致） */
+  entryDate: string;
+  /** 文件 mtime（毫秒 epoch） */
+  updatedAt: number;
+}
+
+/** 单篇日记（DiaryEntry）：diary_get 返回；不存在时 exists=false、content 为空串 */
+export interface DiaryEntry {
+  entryDate: string;
+  exists: boolean;
+  content: string;
+  /** 文件 mtime（毫秒 epoch）；不存在时为 0 */
+  updatedAt: number;
+}
+
+/** 日记模板（DiaryTemplate）：diary_templates_list 返回，文件名 = 模板名 */
+export interface DiaryTemplate {
+  name: string;
+  content: string;
+  /** 文件 mtime（毫秒 epoch） */
+  updatedAt: number;
+}
+
+/** diary_save 入参（SaveDiaryInput）：同日重复保存即覆盖（file 域无版本冲突面） */
+export interface SaveDiaryInput {
+  entryDate: string;
+  content: string;
+}
+
+/** diary_templates_save 入参（SaveDiaryTemplateInput） */
+export interface SaveDiaryTemplateInput {
+  name: string;
+  content: string;
+}
+
+/** diary_delete / diary_templates_delete 返回（DeleteResult，幂等） */
+export interface DiaryDeleteResult {
+  deleted: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// 待办（todos 域：单文件 todos/todos.json 存储，camelCase 契约见任务
+// design.md §1/§2.3）：数组自包含、原子写；type 为四象限枚举（serde
+// kebab-case 字符串）；date 为 YYYY-MM-DD 或 null；时间戳为毫秒 epoch
+// （与文件域 mtime 口径一致），由 store 生成。
+// ---------------------------------------------------------------------------
+
+/** 待办四象限类型（TodoType，serde rename_all = "kebab-case"） */
+export type TodoType =
+  | "important-urgent"
+  | "important-not-urgent"
+  | "urgent-not-important"
+  | "normal";
+
+/** 待办条目（TodoItem）：todos_list / todos_upsert 返回项（date 升序 null 最后 + createdAt 排序） */
+export interface TodoItem {
+  id: string;
+  title: string;
+  done: boolean;
+  type: TodoType;
+  /** 关联日期（YYYY-MM-DD）；未关联为 null */
+  date: string | null;
+  /** 创建时间（毫秒 epoch，store 生成） */
+  createdAt: number;
+  /** 最近更新时间（毫秒 epoch，store 生成） */
+  updatedAt: number;
+}
+
+/** todos_upsert 入参（UpsertTodoInput）：id null = 新建；后端返回排序后全量列表 */
+export interface UpsertTodoInput {
+  id: string | null;
+  title: string;
+  done: boolean;
+  type: TodoType;
+  date: string | null;
+}
+
+/** todos_delete 返回（DeleteResult，幂等） */
+export interface TodoDeleteResult {
+  deleted: boolean;
 }

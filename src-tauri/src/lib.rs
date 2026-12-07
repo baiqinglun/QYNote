@@ -3,6 +3,7 @@
 mod ai;
 mod canvas;
 mod commands;
+mod diary;
 mod error;
 mod excallibs;
 mod flowcharts;
@@ -17,6 +18,7 @@ mod sketches;
 mod storage;
 mod sync;
 mod templates;
+mod todos;
 mod zotero;
 
 use std::sync::{Arc, Mutex};
@@ -39,7 +41,7 @@ pub fn run() {
         .setup(|app| {
             // 默认库根：app_data_dir()/QYNote，可由 qynote-config.json 覆盖
             let data_dir = app.path().app_data_dir()?;
-            let (runtime, report) = LibraryRuntime::init(&data_dir)?;
+            let (mut runtime, report) = LibraryRuntime::init(&data_dir)?;
             // AI 记忆目录惰性初始化（打开库即可见模板；失败不阻断启动）
             if let Err(err) = ai::memory::ensure_dir(&runtime.paths.ai_memory_dir) {
                 log::warn!("初始化 AI 记忆目录失败（已忽略）: {err}");
@@ -55,6 +57,23 @@ pub fn run() {
             // 手绘白板目录惰性初始化（失败不阻断启动）
             if let Err(err) = sketches::store::ensure_dir(&runtime.paths.sketches_dir) {
                 log::warn!("初始化手绘目录失败（已忽略）: {err}");
+            }
+            // 日记目录惰性初始化（失败不阻断启动）
+            if let Err(err) = diary::store::ensure_dir(&runtime.paths.diary_dir) {
+                log::warn!("初始化日记目录失败（已忽略）: {err}");
+            }
+            // 待办目录惰性初始化（失败不阻断启动）
+            if let Err(err) = todos::store::ensure_dir(&runtime.paths.todos_dir) {
+                log::warn!("初始化待办目录失败（已忽略）: {err}");
+            }
+            // 旧格式网页资源自愈（V1 过渡期 `web-<uuid>` 无载体文件行 → 补 `<id>.web`；失败不阻断启动）
+            match resources::service::heal_legacy_web_resources(
+                &mut runtime.conn,
+                &runtime.paths.resources_dir,
+            ) {
+                Ok(0) => {}
+                Ok(count) => log::info!("已自愈 {count} 条旧格式网页资源（补写载体文件）"),
+                Err(err) => log::warn!("网页资源自愈失败（已忽略）: {err}"),
             }
 
             app.manage(LibraryState(Mutex::new(runtime)));
@@ -210,6 +229,17 @@ pub fn run() {
             commands::sketches::sketches_delete,
             commands::sketches::sketches_rename,
             commands::sketches::sketches_update_meta,
+            commands::diary::diary_list,
+            commands::diary::diary_get,
+            commands::diary::diary_save,
+            commands::diary::diary_delete,
+            commands::diary::diary_templates_list,
+            commands::diary::diary_templates_save,
+            commands::diary::diary_templates_rename,
+            commands::diary::diary_templates_delete,
+            commands::todos::todos_list,
+            commands::todos::todos_upsert,
+            commands::todos::todos_delete,
             commands::excallibs::excallibs_search,
             commands::excallibs::excallibs_download,
             commands::excallibs::excallibs_list,
@@ -234,6 +264,9 @@ pub fn run() {
             commands::resources::open_external_link,
             commands::resources::reveal_resource,
             commands::resources::list_resource_backlinks,
+            commands::resources::add_web_resource,
+            commands::resources::update_web_resource,
+            commands::resources::fetch_web_page_title,
             commands::sync::get_sync_config,
             commands::sync::save_sync_config,
             commands::sync::test_sync_connection,

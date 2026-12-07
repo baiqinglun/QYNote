@@ -3,11 +3,11 @@
 //! - `Manifest` / `ManifestEntry`：本地基线（`<root>/.qynote-sync/local-manifest.json`）
 //!   与远端真相（`<prefix>.qynote-sync/manifest.json`）共用同一结构（camelCase）；
 //! - `scan_local`：扫描 `notes/` + `resources/` + `flowcharts/` + `templates/`
-//!   与 `sketches/`（sha256 + mtimeMs），跳过 `.qynote-sync/`、`*.tmp`、
-//!   `*.info.md` 与数据库文件；
-//!   笔记/资料 meta 从 SQLite 读取；流程图文档、笔记模板与手绘白板自包含
-//!   （kind/标题/标签在 frontmatter 或 JSON 扩展键内）→ meta 固定 `None`
-//!   （调和阶段不触碰 SQLite）；
+//!   与 `sketches/`、`diary/`、`todos/`（sha256 + mtimeMs），跳过 `.qynote-sync/`、
+//!   `*.tmp`、`*.info.md` 与数据库文件；
+//!   笔记/资料 meta 从 SQLite 读取；流程图文档、笔记模板、手绘白板与日记
+//!   （含日记模板）自包含（kind/标题/标签在 frontmatter 或 JSON 扩展键内，
+//!   日记为纯 markdown）→ meta 固定 `None`（调和阶段不触碰 SQLite）；
 //! - `plan_sync`：本地文件系统态 × 本地基线 × 远端清单 → 上传/下载/冲突/删除/收敛，
 //!   纯函数（除生成新副本 id 外不碰 IO），冲突判定按 D4（保留副本 / LWW）；
 //! - `build_merged_manifest`：由基线与执行计划推导本次同步后的新基线。
@@ -101,6 +101,9 @@ pub enum EntryMeta {
         mime_type: String,
         #[serde(default)]
         tags: Vec<String>,
+        /// 网页地址（category = web 时有值；旧清单缺省空串，向后兼容）
+        #[serde(default)]
+        url: String,
     },
 }
 
@@ -108,7 +111,7 @@ pub enum EntryMeta {
 // 本地扫描
 // ---------------------------------------------------------------------------
 
-/// 扫描本地库（notes + resources + flowcharts + templates + sketches）
+/// 扫描本地库（notes + resources + flowcharts + templates + sketches + diary）
 /// 生成当前文件系统态清单。
 ///
 /// 笔记：`notes/` 下 `<uuid>.md`（排除 `<uuid>.info.md` 版本说明与 `.tmp`）；
@@ -122,6 +125,11 @@ pub enum EntryMeta {
 /// frontmatter 内）→ meta 固定 `None`（同流程图，调和跳过）。
 /// 手绘：`sketches/` 下 `*.excalidraw`（排除 `.tmp`），自包含场景 JSON
 /// （标题/标签/状态在顶层扩展键内）→ meta 固定 `None`（同流程图，调和跳过）。
+/// 日记：`diary/` 递归 `*.md`（排除 `.tmp`，含 `templates/` 子目录下的日记
+/// 模板），自包含纯 markdown（无 frontmatter，元数据 = 文件名日期 + mtime）
+/// → meta 固定 `None`（同流程图，调和跳过）。
+/// 待办：`todos/` 下 `*.json`（排除 `.tmp`，单文件 `todos.json` 自包含）
+/// → meta 固定 `None`（同流程图，调和跳过）。
 /// 库中无对应行的文件仍参与同步，meta 记 `None`。
 pub fn scan_local(paths: &LibraryPaths, conn: &Connection) -> AppResult<Manifest> {
     let note_rows = load_note_meta(conn)?;
@@ -200,6 +208,34 @@ pub fn scan_local(paths: &LibraryPaths, conn: &Connection) -> AppResult<Manifest
             let abs = paths.sketches_dir.join(&rel);
             // 自包含文档：无 SQLite 元数据，meta 固定 None（调和跳过）
             let entry = scan_file_entry(&format!("sketches/{rel}"), &abs)?;
+            entries.push(entry);
+        }
+    }
+
+    if paths.diary_dir.is_dir() {
+        for rel in collect_relative_files(&paths.diary_dir)? {
+            let name = rel.rsplit(['/', '\\']).next().unwrap_or(&rel);
+            if !name.ends_with(".md") || name.ends_with(".tmp") {
+                continue;
+            }
+            let rel = rel.replace('\\', "/");
+            let abs = paths.diary_dir.join(&rel);
+            // 自包含文档：无 SQLite 元数据，meta 固定 None（调和跳过）
+            let entry = scan_file_entry(&format!("diary/{rel}"), &abs)?;
+            entries.push(entry);
+        }
+    }
+
+    if paths.todos_dir.is_dir() {
+        for rel in collect_relative_files(&paths.todos_dir)? {
+            let name = rel.rsplit(['/', '\\']).next().unwrap_or(&rel);
+            if !name.ends_with(".json") || name.ends_with(".tmp") {
+                continue;
+            }
+            let rel = rel.replace('\\', "/");
+            let abs = paths.todos_dir.join(&rel);
+            // 自包含文档：无 SQLite 元数据，meta 固定 None（调和跳过）
+            let entry = scan_file_entry(&format!("todos/{rel}"), &abs)?;
             entries.push(entry);
         }
     }
@@ -331,7 +367,7 @@ fn load_note_meta(conn: &Connection) -> AppResult<HashMap<String, EntryMeta>> {
 fn load_resource_meta(conn: &Connection) -> AppResult<HashMap<String, EntryMeta>> {
     let mut out = HashMap::new();
     let mut stmt = conn.prepare(
-        "SELECT stored_name, name, category, description, mime_type, tags_json FROM resources",
+        "SELECT stored_name, name, category, description, mime_type, tags_json, url FROM resources",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok((
@@ -341,10 +377,11 @@ fn load_resource_meta(conn: &Connection) -> AppResult<HashMap<String, EntryMeta>
             row.get::<_, String>(3)?,
             row.get::<_, String>(4)?,
             row.get::<_, String>(5)?,
+            row.get::<_, String>(6)?,
         ))
     })?;
     for row in rows {
-        let (stored_name, name, category, description, mime_type, tags_raw) = row?;
+        let (stored_name, name, category, description, mime_type, tags_raw, url) = row?;
         out.insert(
             format!("resources/{stored_name}"),
             EntryMeta::Resource {
@@ -353,6 +390,7 @@ fn load_resource_meta(conn: &Connection) -> AppResult<HashMap<String, EntryMeta>
                 description,
                 mime_type,
                 tags: crate::resources::service::parse_tags_json(&tags_raw),
+                url,
             },
         );
     }
@@ -363,14 +401,16 @@ fn load_resource_meta(conn: &Connection) -> AppResult<HashMap<String, EntryMeta>
 // 远端路径校验（防清单注入路径穿越）
 // ---------------------------------------------------------------------------
 
-/// 校验清单路径：必须位于 `notes/`、`resources/`、`flowcharts/`、`templates/`
-/// 或 `sketches/` 下，不得包含 `..`、反斜杠、以 `/` 开头或空段。
+/// 校验清单路径：必须位于 `notes/`、`resources/`、`flowcharts/`、`templates/`、
+/// `sketches/`、`diary/` 或 `todos/` 下，不得包含 `..`、反斜杠、以 `/` 开头或空段。
 pub fn validate_sync_path(path: &str) -> AppResult<()> {
     let ok = (path.starts_with("notes/")
         || path.starts_with("resources/")
         || path.starts_with("flowcharts/")
         || path.starts_with("templates/")
-        || path.starts_with("sketches/"))
+        || path.starts_with("sketches/")
+        || path.starts_with("diary/")
+        || path.starts_with("todos/"))
         && !path.contains('\\')
         && !path.starts_with('/')
         && !path.ends_with('/')
@@ -470,6 +510,9 @@ pub struct SyncPlan {
 /// - 流程图：`flowcharts/conflict-<新uuid>.md`（自包含文档，副本留在同目录）；
 /// - 模板：`templates/conflict-<新uuid>.md`（同流程图，副本留在同目录）；
 /// - 手绘：`sketches/conflict-<新uuid>.excalidraw`（同流程图，副本留在同目录）；
+/// - 日记：`diary/conflict-<新uuid>.md`（纯 markdown，副本留在同目录；
+///   `diary/templates/` 下的日记模板副本同样留在该子目录）；
+/// - 待办：`todos/conflict-<新uuid>.json`（单文件 JSON，副本留在同目录）；
 /// - 资料：`conflict-<新uuid>.<原扩展名>`。
 fn conflict_copy_path(original_path: &str, now_ms: i64) -> String {
     let uuid = uuid::Uuid::new_v4().to_string();
@@ -483,6 +526,12 @@ fn conflict_copy_path(original_path: &str, now_ms: i64) -> String {
         format!("templates/conflict-{uuid}.md")
     } else if original_path.starts_with("sketches/") {
         format!("sketches/conflict-{uuid}.excalidraw")
+    } else if original_path.starts_with("diary/templates/") {
+        format!("diary/templates/conflict-{uuid}.md")
+    } else if original_path.starts_with("diary/") {
+        format!("diary/conflict-{uuid}.md")
+    } else if original_path.starts_with("todos/") {
+        format!("todos/conflict-{uuid}.json")
     } else {
         let ext = original_path
             .rsplit('/')
@@ -524,12 +573,14 @@ fn make_copy_entry(loser: &ManifestEntry, copy_path: &str, now_ms: i64) -> Manif
             description,
             mime_type,
             tags,
+            url,
         } => EntryMeta::Resource {
             name: format!("{name}（冲突副本）"),
             category: category.clone(),
             description: description.clone(),
             mime_type: mime_type.clone(),
             tags: tags.clone(),
+            url: url.clone(),
         },
     });
     ManifestEntry {
@@ -1057,6 +1108,7 @@ mod tests {
                 description: String::new(),
                 mime_type: "image/png".to_string(),
                 tags: vec![],
+                url: String::new(),
             }),
         }
     }
@@ -1425,6 +1477,11 @@ mod tests {
         assert!(validate_sync_path("templates/conflict-uuid.md").is_ok());
         assert!(validate_sync_path("sketches/头脑风暴.excalidraw").is_ok());
         assert!(validate_sync_path("sketches/conflict-uuid.excalidraw").is_ok());
+        // diary：条目与 templates 子目录均放行
+        assert!(validate_sync_path("diary/2026-12-07.md").is_ok());
+        assert!(validate_sync_path("diary/conflict-uuid.md").is_ok());
+        assert!(validate_sync_path("diary/templates/晨间复盘.md").is_ok());
+        assert!(validate_sync_path("diary/templates/conflict-uuid.md").is_ok());
         assert!(validate_sync_path("sketches/../qynote.db").is_err());
         assert!(validate_sync_path("../escape").is_err());
         assert!(validate_sync_path("notes/../qynote.db").is_err());
@@ -1435,6 +1492,22 @@ mod tests {
         assert!(validate_sync_path("notes//x.md").is_err());
         assert!(validate_sync_path("notes/a\\b.md").is_err());
         assert!(validate_sync_path(".qynote-sync/manifest.json").is_err());
+        // diary：越界与空段一律拒绝
+        assert!(validate_sync_path("diary/../qynote.db").is_err());
+        assert!(validate_sync_path("diary//x.md").is_err());
+        assert!(validate_sync_path("diary/templates/../qynote.db").is_err());
+        assert!(validate_sync_path("diary/a\\b.md").is_err());
+        assert!(validate_sync_path("diary").is_err());
+        assert!(validate_sync_path("diary.conflict-uuid.md").is_err());
+        // todos：单文件与冲突副本放行
+        assert!(validate_sync_path("todos/todos.json").is_ok());
+        assert!(validate_sync_path("todos/conflict-uuid.json").is_ok());
+        // todos：越界与空段一律拒绝
+        assert!(validate_sync_path("todos/../qynote.db").is_err());
+        assert!(validate_sync_path("todos//x.json").is_err());
+        assert!(validate_sync_path("todos/a\\b.json").is_err());
+        assert!(validate_sync_path("todos").is_err());
+        assert!(validate_sync_path("todos.conflict-uuid.json").is_err());
     }
 
     #[test]
@@ -1446,8 +1519,15 @@ mod tests {
         let copy = conflict_copy_path("templates/读书模板.md", NOW);
         assert!(copy.starts_with("templates/conflict-"), "{}", copy);
         assert!(copy.ends_with(".md"));
-        let copy = conflict_copy_path("templates/ai-prompts/00000000-0000-4000-8000-000000000001.md", NOW);
-        assert!(copy.starts_with("templates/ai-prompts/conflict-"), "{}", copy);
+        let copy = conflict_copy_path(
+            "templates/ai-prompts/00000000-0000-4000-8000-000000000001.md",
+            NOW,
+        );
+        assert!(
+            copy.starts_with("templates/ai-prompts/conflict-"),
+            "{}",
+            copy
+        );
         // 笔记/资料行为不回归
         assert!(conflict_copy_path(NOTE_A, NOW).starts_with("notes/"));
         assert!(conflict_copy_path("resources/a.png", NOW).starts_with("resources/"));
@@ -1458,6 +1538,37 @@ mod tests {
         let copy = conflict_copy_path("sketches/头脑风暴.excalidraw", NOW);
         assert!(copy.starts_with("sketches/conflict-"), "{}", copy);
         assert!(copy.ends_with(".excalidraw"));
+    }
+
+    #[test]
+    fn conflict_copy_keeps_diary_in_own_directory() {
+        // 日记条目副本留在 diary/ 目录
+        let copy = conflict_copy_path("diary/2026-12-07.md", NOW);
+        assert!(copy.starts_with("diary/conflict-"), "{}", copy);
+        assert!(copy.ends_with(".md"));
+        // diary/templates/ 子目录的日记模板副本留在子目录内（不散落 diary/ 根）
+        let copy = conflict_copy_path("diary/templates/晨间复盘.md", NOW);
+        assert!(
+            copy.starts_with("diary/templates/conflict-"),
+            "{}",
+            copy
+        );
+        assert!(copy.ends_with(".md"));
+        // validate 放行两条副本路径（副本必须可入清单）
+        assert!(validate_sync_path(&conflict_copy_path("diary/2026-12-07.md", NOW)).is_ok());
+        assert!(
+            validate_sync_path(&conflict_copy_path("diary/templates/晨间复盘.md", NOW)).is_ok()
+        );
+    }
+
+    #[test]
+    fn conflict_copy_keeps_todos_in_own_directory() {
+        // 待办副本留在 todos/ 目录（单文件 JSON 域）
+        let copy = conflict_copy_path("todos/todos.json", NOW);
+        assert!(copy.starts_with("todos/conflict-"), "{}", copy);
+        assert!(copy.ends_with(".json"));
+        // validate 放行副本路径（副本必须可入清单）
+        assert!(validate_sync_path(&copy).is_ok());
     }
 
     #[test]
@@ -1561,6 +1672,90 @@ mod tests {
         assert_eq!(tpl.tombstone, false);
         assert_eq!(tpl.sha256, files::sha256_hex(tpl_raw.as_bytes()));
         assert_eq!(tpl.meta, None, "模板自包含，meta 固定 None（调和跳过）");
+    }
+
+    #[test]
+    fn scan_local_includes_diary_with_meta_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = LibraryPaths::from_root(dir.path().join("lib"));
+        std::fs::create_dir_all(&paths.notes_dir).unwrap();
+        std::fs::create_dir_all(&paths.diary_dir).unwrap();
+
+        let conn = crate::storage::db::open_connection(&paths.db_path).unwrap();
+        crate::storage::db::run_migrations(&conn).unwrap();
+
+        // 一篇笔记 + 两篇日记（其一为 tmp，应被排除）+ 一个非 md 文件
+        // + 一篇 templates/ 子目录下的日记模板（递归收录、meta 仍为 None）
+        let note_path = paths
+            .notes_dir
+            .join("11111111-2222-4333-8444-555555555555.md");
+        std::fs::write(&note_path, "正文").unwrap();
+        let diary_raw = "今天的日记正文";
+        std::fs::write(paths.diary_dir.join("2026-12-07.md"), diary_raw).unwrap();
+        std::fs::write(paths.diary_dir.join("草稿.md.tmp"), "临时").unwrap();
+        std::fs::write(paths.diary_dir.join("说明.txt"), "非 md").unwrap();
+        std::fs::create_dir_all(paths.diary_dir.join("templates")).unwrap();
+        let diary_tpl_raw = "## 晨间复盘\n";
+        std::fs::write(
+            paths.diary_dir.join("templates").join("晨间复盘.md"),
+            diary_tpl_raw,
+        )
+        .unwrap();
+
+        let scan = scan_local(&paths, &conn).unwrap();
+        assert_eq!(
+            scan.entries.len(),
+            3,
+            "笔记 1 + 日记 1 + 日记模板 1（tmp/非 md 排除）"
+        );
+
+        let entry = scan
+            .entry("diary/2026-12-07.md")
+            .expect("diary 条目应纳入扫描");
+        assert!(!entry.tombstone);
+        assert_eq!(entry.sha256, files::sha256_hex(diary_raw.as_bytes()));
+        assert_eq!(entry.meta, None, "日记自包含，meta 固定 None（调和跳过）");
+
+        let tpl = scan
+            .entry("diary/templates/晨间复盘.md")
+            .expect("diary/templates 条目应纳入扫描");
+        assert_eq!(tpl.sha256, files::sha256_hex(diary_tpl_raw.as_bytes()));
+        assert_eq!(tpl.meta, None, "日记模板自包含，meta 固定 None（调和跳过）");
+    }
+
+    #[test]
+    fn scan_local_includes_todos_with_meta_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = LibraryPaths::from_root(dir.path().join("lib"));
+        std::fs::create_dir_all(&paths.notes_dir).unwrap();
+        std::fs::create_dir_all(&paths.todos_dir).unwrap();
+
+        let conn = crate::storage::db::open_connection(&paths.db_path).unwrap();
+        crate::storage::db::run_migrations(&conn).unwrap();
+
+        // 一篇笔记 + 待办单文件 + 一个 tmp（应被排除）+ 一个非 json 文件
+        let note_path = paths
+            .notes_dir
+            .join("11111111-2222-4333-8444-555555555555.md");
+        std::fs::write(&note_path, "正文").unwrap();
+        let todos_raw = r#"[{"id":"11111111-2222-4333-8444-555555555555","title":"写周报","done":false,"type":"important-urgent","date":"2026-12-08","createdAt":1,"updatedAt":1}]"#;
+        std::fs::write(paths.todos_dir.join("todos.json"), todos_raw).unwrap();
+        std::fs::write(paths.todos_dir.join("todos.json.tmp"), "临时").unwrap();
+        std::fs::write(paths.todos_dir.join("说明.txt"), "非 json").unwrap();
+
+        let scan = scan_local(&paths, &conn).unwrap();
+        assert_eq!(
+            scan.entries.len(),
+            2,
+            "笔记 1 + 待办 1（tmp/非 json 排除）"
+        );
+
+        let todos = scan
+            .entry("todos/todos.json")
+            .expect("todos 条目应纳入扫描");
+        assert!(!todos.tombstone);
+        assert_eq!(todos.sha256, files::sha256_hex(todos_raw.as_bytes()));
+        assert_eq!(todos.meta, None, "待办自包含，meta 固定 None（调和跳过）");
     }
 
     #[test]
@@ -1674,6 +1869,52 @@ mod tests {
                 assert_eq!(mime_type, "image/png");
             }
             other => panic!("资料 meta 缺失: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn scan_local_includes_web_carrier_with_url_meta() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = LibraryPaths::from_root(dir.path().join("lib"));
+        std::fs::create_dir_all(&paths.notes_dir).unwrap();
+        std::fs::create_dir_all(&paths.resources_dir).unwrap();
+
+        let mut conn = crate::storage::db::open_connection(&paths.db_path).unwrap();
+        crate::storage::db::run_migrations(&conn).unwrap();
+
+        // 通过服务层建 web 行 + 载体文件
+        let item = crate::resources::service::add_web_resource(
+            &mut conn,
+            &paths.resources_dir,
+            crate::resources::model::AddWebResourceInput {
+                title: "网页".to_string(),
+                url: "https://sync.example.com".to_string(),
+                description: None,
+                tags: vec![],
+            },
+        )
+        .unwrap();
+
+        let scan = scan_local(&paths, &conn).unwrap();
+        assert_eq!(scan.entries.len(), 1, "仅 web 载体文件");
+        let entry = scan
+            .entry(&format!("resources/{}.web", item.id))
+            .unwrap();
+        assert_eq!(entry.sha256, item.sha256, "清单 hash 取载体文件真实值");
+        match &entry.meta {
+            Some(EntryMeta::Resource {
+                name,
+                category,
+                url,
+                mime_type,
+                ..
+            }) => {
+                assert_eq!(name, "网页");
+                assert_eq!(category, "web");
+                assert_eq!(url, "https://sync.example.com");
+                assert_eq!(mime_type, "");
+            }
+            other => panic!("web 载体 meta 缺失: {other:?}"),
         }
     }
 }

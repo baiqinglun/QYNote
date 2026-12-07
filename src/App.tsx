@@ -61,6 +61,7 @@ import { matchesShortcut } from "./hooks/useShortcuts";
 
 const CanvasView = lazy(() => import("./components/CanvasView").then((module) => ({ default: module.CanvasView })));
 const AiPanel = lazy(() => import("./components/AiPanel").then((module) => ({ default: module.AiPanel })));
+const DiaryView = lazy(() => import("./components/diary/DiaryView").then((module) => ({ default: module.DiaryView })));
 const FlowchartView = lazy(() => import("./components/FlowchartView").then((module) => ({ default: module.FlowchartView })));
 const NoteEditorContainer = lazy(() => import("./components/NoteEditor").then((module) => ({ default: module.NoteEditorContainer })));
 const PipelinesView = lazy(() => import("./components/pipeline/PipelinesView").then((module) => ({ default: module.PipelinesView })));
@@ -68,6 +69,7 @@ const ResourceLibraryView = lazy(() => import("./components/ResourceLibraryView"
 const SettingsDialog = lazy(() => import("./components/SettingsDialog").then((module) => ({ default: module.SettingsDialog })));
 const SketchView = lazy(() => import("./components/SketchView").then((module) => ({ default: module.SketchView })));
 const TemplatesView = lazy(() => import("./components/TemplatesView").then((module) => ({ default: module.TemplatesView })));
+const TodoView = lazy(() => import("./components/todo/TodoView").then((module) => ({ default: module.TodoView })));
 
 type PendingAction =
   | { type: "select"; id: string }
@@ -222,6 +224,8 @@ function App(): JSX.Element {
   const [openedFlowchartFile, setOpenedFlowchartFile] = useState<string | null>(null);
   const [openedSketchFile, setOpenedSketchFile] = useState<string | null>(null);
   const [selectedResourceId, setSelectedResourceId] = useState<string | null>(null);
+  /** 日记外部定位日期（导航栏日历点击）：DiaryView 内部游标让位于该值变化 */
+  const [diaryFocusDate, setDiaryFocusDate] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [sortOrder, setSortOrder] = useState<SortOrder>("updatedDesc");
   const [gridSnapshot, setGridSnapshot] = useState<GridScrollSnapshot | null>(null);
@@ -585,6 +589,15 @@ function App(): JSX.Element {
           break;
         }
         case "openResource": {
+          // 网页资源：经系统浏览器打开网址，不切换到资料库
+          // （笔记引用面板 / NoteProperties / AiAttachments 的跳转统一走此分支）
+          const webTarget = resourcesById.get(action.id);
+          if (webTarget?.category === "web" && webTarget.url !== "") {
+            void api.openExternalLink(webTarget.url).catch(() => {
+              showNotice("打开网页失败");
+            });
+            break;
+          }
           setOpenedCanvasId(null);
           setOpenedFlowchartFile(null);
           setOpenedSketchFile(null);
@@ -661,7 +674,7 @@ function App(): JSX.Element {
         }
       }
     },
-    [createMutation, openDocument, showDocument, showWorkspace, documentTabs, activeTabKey, lockedTabs],
+    [createMutation, openDocument, showDocument, showWorkspace, documentTabs, activeTabKey, lockedTabs, resourcesById, showNotice],
   );
 
   const requestAction = useCallback(
@@ -1130,6 +1143,13 @@ function App(): JSX.Element {
       canvasesCount={canvasesStore.canvases.length}
       flowchartsCount={flowchartsStore.docs.length}
       sketchesCount={sketchesStore.docs.length}
+      showCalendar={!compactLayout}
+      onDiaryDateSelect={(date) => fromNavigation(() => {
+        setDiaryFocusDate(date);
+        if (activeSection !== "diary") {
+          requestAction({ type: "switchSection", section: "diary" });
+        }
+      })}
       onCreateCanvas={() => fromNavigation(handleCreateCanvas)}
       savedFilters={savedFiltersStore.filters}
       activeFilterId={activeFilterId}
@@ -1333,6 +1353,17 @@ function App(): JSX.Element {
                 theme={theme}
                 deleteHandleRef={sketchDeleteHandleRef}
               />
+            ) : activeSection === "diary" ? (
+              /* 日记视图：一天一篇，防抖自动保存；focusDate 为日历外部定位（外部优先） */
+              <DiaryView
+                focusDate={diaryFocusDate}
+                isFocusMode={isFocusMode}
+                onToggleFocusMode={toggleNavigation}
+                onNavigateNote={(id) => requestAction({ type: "select", id })}
+              />
+            ) : activeSection === "todos" ? (
+              /* 待办视图：四象限分组列表（今天 → 未来 → 已完成 → 无日期） */
+              <TodoView isFocusMode={isFocusMode} onToggleFocusMode={toggleNavigation} />
             ) : selectedId === null ? (
               <NoteGridView
                 notesById={notesById}
