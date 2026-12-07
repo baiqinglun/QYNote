@@ -58,3 +58,26 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 2: 思维导图淡色层级样式（soft）
+<!-- trellis-session: v=2 fp=758ff8d70c38411b -->
+
+**Date**: 2026-12-07
+**Task**: 思维导图淡色层级样式（soft）
+**Branch**: `main`
+
+### Summary
+
+新增思维导图第 9 种样式「清新层级」并设为默认：按节点层级淡色着色（根淡紫/一级淡蓝/深层薄荷绿，tokens.css 深浅两套 CSS 变量）、无边框圆角填充、1.8px 统一淡蓝贝塞尔连线、圆形雪佛龙折叠钮（LR/TB 四向朝向+隐藏后代 tooltip）；沉淀 spec：SVG 主题色 CSS 变量约定与 paletteForBranch hex-alpha 陷阱；build 与 35/35 前端测试通过，检查代理修复编辑框配色一致性 1 处 P2。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `7d23a7a` | feat: 思维导图新增清新层级样式——层级淡色填充与雪佛龙折叠钮，默认启用 |
+| `fdf4007` | docs(trellis): 前端 spec 新增 SVG 主题色 CSS 变量约定与 paletteForBranch 陷阱 |
+
+### Status
+
+[OK] **Completed**
