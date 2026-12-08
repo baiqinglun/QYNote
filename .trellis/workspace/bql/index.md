@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 3
+- **Total Sessions**: 4
 - **Last Active**: 2026-12-08
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~108 | Active |
+| `journal-1.md` | ~131 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 4 | 2026-12-08 | 手绘导入 excalidraw 与 drawio 域 | `c44f0f6`, `3ade500` | `main` |
 | 3 | 2026-12-08 | 管道定时任务 + 卡片回顾视图 + 退出保存改造 | `1915286`, `c0e61c0`, `a71357a`, `7504418` | `main` |
 | 2 | 2026-12-07 | 思维导图淡色层级样式（soft） | `7d23a7a`, `fdf4007` | `main` |
 | 1 | 2026-12-07 | 日记与待办功能：规划、并行实施、检查与提交 | `3507a5a`, `5f2dd3c` | `main` |

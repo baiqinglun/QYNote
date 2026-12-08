@@ -106,3 +106,26 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 4: 手绘导入 excalidraw 与 drawio 域
+<!-- trellis-session: v=2 fp=7085bc35ccdc94d9 -->
+
+**Date**: 2026-12-08
+**Task**: 手绘导入 excalidraw 与 drawio 域
+**Branch**: `main`
+
+### Summary
+
+手绘视图新增导入 .excalidraw（场景校验后经既有链新建，透传同构字段）；新增 drawio 独立域（导航在手绘下）：后端五命令文件域（XML 良构轻校验/原子写/17 单测，全量 482 绿），前端 scripts/fetch_drawio.py 拉 v32.8.2 官方 webapp 裁剪至 45.2MB 本地离线编辑（产物 gitignored，npm run setup:drawio），iframe embed 协议 postMessage + 防抖回写 + 退出保存集成，.drawio 导入双闸校验。检查 P0/P1 零，2 P2 已修（vite dev SPA fallback 探测误报→响应体标记校验），沉淀 spec 两条；强制跟进：12-06 合入后补 drawio 域 sync 三处接线。人工冒烟 7 项见任务归档。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c44f0f6` | feat: 手绘支持导入 excalidraw；新增 drawio 域（本地离线编辑） |
+| `3ade500` | docs(trellis): spec 新增 vite SPA fallback 探测坑与 drawio 文件域变体 |
+
+### Status
+
+[OK] **Completed**
