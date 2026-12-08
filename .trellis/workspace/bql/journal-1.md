@@ -81,3 +81,28 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 3: 管道定时任务 + 卡片回顾视图 + 退出保存改造
+<!-- trellis-session: v=2 fp=68e0664e77980def -->
+
+**Date**: 2026-12-08
+**Task**: 管道定时任务 + 卡片回顾视图 + 退出保存改造
+**Branch**: `main`
+
+### Summary
+
+三线交付：①管道定时任务（12-07，子任务挂 12-01-flow-pipeline）：jobs/ 调度域（v16 两表、槽位纯函数单测、30s 轮询、槽位事务化消费、互斥 skip）、collect-period/write-diary 步骤、todos completed_at、四命令 + 前端定时管理与两预设，检查代理修复补跑开关 P0 并事务化槽位，需人工冒烟 6 项（补跑开关必测）；②卡片回顾视图（12-08）：独立导航视图、四档时间预设+自定义+标签多选、随机翻卡、localStorage 持久化，检查 7/7 验收全过；③退出保存改造（无任务）：5s 定时改退出时机保存、移除导航保存弹窗（App requestAction 退化为去重+直执行）。注意：12-06 在途工作有 2 个失败测试（resources::service）+ mcp 测试联网挂起为已知环境限制（spec 已记录）；notes/service.rs 与 App.tsx 跨任务改动已按计划归组提交。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `1915286` | refactor: 自动保存改为退出时机保存，导航不再弹保存确认 |
+| `c0e61c0` | docs(trellis): 后端 spec 新增无人值守调度场景与迁移断言提醒 |
+| `a71357a` | feat: 卡片回顾视图——按范围翻看旧笔记卡片（App 挂载随下一提交） |
+| `7504418` | feat: 管道定时任务——调度引擎、时段收集/写日记步骤与定时管理 UI |
+
+### Status
+
+[OK] **Completed**
