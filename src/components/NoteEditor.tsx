@@ -406,6 +406,11 @@ function NoteEditor({
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [footnoteDraft, setFootnoteDraft] = useState<{ from: number; id: string } | null>(null);
   const [showLinkPicker, setShowLinkPicker] = useState(false);
+  /** 输入 [[ / 【【 触发的引用弹窗（anchor = 触发字符起始位置，选中引用后替换之） */
+  const [wikiTrigger, setWikiTrigger] = useState<{
+    anchor: number;
+    caret: { left: number; top: number };
+  } | null>(null);
   const [showSaveTemplate, setShowSaveTemplate] = useState(false);
   const [cursorPos, setCursorPos] = useState<number | null>(null);
   const [latexHintIndex, setLatexHintIndex] = useState(0);
@@ -783,6 +788,20 @@ function NoteEditor({
 
   const insertSnippetAtCursor = (snippet: string) => {
     setShowLinkPicker(false);
+    // [[ 触发态：替换掉触发字符本身（校验锚点处仍是成对括号，否则退化普通插入）
+    if (wikiTrigger !== null) {
+      setWikiTrigger(null);
+      const handle = editorHandleRef.current;
+      const view = handle?.getView();
+      if (handle && view) {
+        const pair = view.state.doc.sliceString(wikiTrigger.anchor, wikiTrigger.anchor + 2);
+        if (pair === "[[" || pair === "【【") {
+          handle.replaceRange(wikiTrigger.anchor, wikiTrigger.anchor + 2, snippet);
+          view.focus();
+          return;
+        }
+      }
+    }
     insertTextAtCursor(snippet);
   };
 
@@ -796,6 +815,21 @@ function NoteEditor({
       : `[${resource.name}](resource://${resource.id})`;
     insertSnippetAtCursor(snippet);
   };
+
+  /** [[ / 【【 触发（CmEditor edge 检测上抛）：记录锚点与光标视口坐标 */
+  const handleWikiTrigger = useCallback(
+    (anchor: number, caret: { left: number; top: number }) => {
+      setWikiTrigger({ anchor, caret });
+    },
+    [],
+  );
+
+  /** Wiki 弹窗候选按最近修改排序（RFC3339 字典序 = 时间序；列表本体已是降序，兜底重排） */
+  const wikiSortedNotes = useMemo(() => [...notes].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), [notes]);
+  const wikiSortedResources = useMemo(
+    () => [...resources].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    [resources],
+  );
 
   /**
    * 工具栏「插入表格」（三期 R11）：光标处插入三列表格模板（表头+分隔+空行），
@@ -1748,9 +1782,28 @@ function NoteEditor({
                     void handlePastedImage(file, file.type);
                     return true;
                   }}
+                  onWikiTrigger={handleWikiTrigger}
                   extensions={editorExtensions}
                 />
               </div>
+            </div>
+          ) : null}
+
+          {/* [[ / 【【 触发的引用弹窗：fixed 定位跟随光标，候选按最近修改排序 */}
+          {wikiTrigger !== null ? (
+            <div
+              className="fixed z-40"
+              style={{ left: wikiTrigger.caret.left, top: wikiTrigger.caret.top + 6 }}
+            >
+              <LinkPickerPopover
+                isOpen
+                notes={wikiSortedNotes}
+                currentNoteId={note.id}
+                resources={wikiSortedResources}
+                onSelect={handleInsertNoteLink}
+                onSelectResource={handleInsertResourceLink}
+                onClose={() => setWikiTrigger(null)}
+              />
             </div>
           ) : null}
 

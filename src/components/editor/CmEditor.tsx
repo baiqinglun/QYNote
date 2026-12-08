@@ -73,6 +73,16 @@ export interface CmEditorProps {
    */
   onPasteImage?(file: File): boolean;
   /**
+   * Wiki 触发：本次更新刚补全 `[[` / `【【`（edge 触发——插入文本以第二个
+   * 括号收尾且其前两字符恰成对）时回调。anchor = 触发对的起始 doc 位置
+   * （选中引用后宿主按 [anchor, anchor+2) 替换掉触发字符），caret = 光标
+   * 视口坐标（popover 定位用）。
+   */
+  onWikiTrigger?(
+    anchor: number,
+    caret: { left: number; top: number },
+  ): void;
+  /**
    * 追加扩展（latex 补全 keymap、placeholder 等）。仅在挂载时读取一次——
    * 本应用按笔记 key 重挂编辑器（NoteEditorContainer 的 editorKey），
    * 运行期不热替换扩展；需要高优先级时用 Prec.high 包裹。
@@ -242,12 +252,36 @@ export function CmEditor(props: CmEditorProps): JSX.Element {
     const initial = propsRef.current;
 
     const updateListener = EditorView.updateListener.of((update) => {
-      const { onChange, onSelectionChange } = propsRef.current;
+      const { onChange, onSelectionChange, onWikiTrigger } = propsRef.current;
       if (update.docChanged) {
         // IME 组合期间 CM6 照常产出事务，默认行为即上抛（不拦截 composition）
         const text = update.state.doc.toString();
         emittedRef.current = text;
         onChange(text);
+        // Wiki 触发（[[ / 【【）edge 检测：本更新刚补全第二个括号才算
+        // （插入文本以括号收尾 + 光标前恰成对），防光标停在成对括号后时每次
+        // 击键重复触发。同更新只报首个命中。
+        if (onWikiTrigger) {
+          let fired = false;
+          update.changes.iterChanges(
+            (_fromA, _toA, fromB, _toB, inserted) => {
+              if (fired || inserted.length === 0) return;
+              const insertedText = inserted.toString();
+              const last = insertedText.charAt(insertedText.length - 1);
+              if (last !== "[" && last !== "【") return;
+              const pos = fromB + insertedText.length;
+              if (pos < 2) return;
+              const prev2 = update.state.doc.sliceString(pos - 2, pos);
+              if (prev2 !== "[[" && prev2 !== "【【") return;
+              fired = true;
+              const coords = update.view.coordsAtPos(pos);
+              onWikiTrigger(pos - 2, {
+                left: coords ? coords.left : 0,
+                top: coords ? coords.bottom : 0,
+              });
+            },
+          );
+        }
       }
       if (update.docChanged || update.selectionSet) {
         onSelectionChange?.(getMainSelection(update.state));
