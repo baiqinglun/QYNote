@@ -249,3 +249,50 @@ verify transferred bytes against the manifest before accepting them.
 > 另外 `mcp::tools::tests::read_resource_text_web_item_returns_title_url_description` 会抓取真实外网
 > URL，离线/受限网络环境必然挂起（表现为全量套件卡死）——离线复跑全量时用
 > `cargo test -- --skip read_resource_text_web_item_returns_title_url_description`，联网环境再补验。
+
+## Scenario: 无人值守后台触发管道（learned 2026-12-07，管道定时任务）
+
+### 1. Scope / Trigger
+后台线程按时间/外部事件自动运行管道（调度器 jobs/engine、Zotero 本地服务均属此模式）；涉及无人值守下的互斥、失败处置与上下文注入。
+
+### 2. Signatures
+- 调度循环：`spawn_scheduler(app) -> std::thread`，`loop { sleep(30s) }`（无 tokio 直依赖惯例，照 sync/engine.rs `spawn_auto_sync`）；AppHandle 可 clone 进任意线程，`app.emit` 全局广播无需窗口。
+- 触发执行：`handle_due_slot(schedule, now) -> ()`；互斥占位 `try_begin_run(...)`（executor 全局单运行 CAS）。
+- 槽位推进：`store::consume_slot_and_record(conn, ..., last_slot, trigger_run)` —— **单事务**（槽位消费与触发记录同滚同成，杜绝「已消费但无历史」中间态）。
+
+### 3. Contracts
+- 槽位一次性消费：无论触发结果（fired/catch_up/skipped/failed）都推进 `last_slot`；错过多个槽位只处置最新一个；新建调度不追史。
+- 补跑开关 `catch_up=false` → 到期记 skipped（detail 注明「补跑已关闭」）**不执行**。
+- 互斥冲突 → skipped（"已有管道运行中"），照 Zotero `emit_skipped` 先例，不排队不等待。
+- AI 未配置：仅含 ai-template 步骤才校验；失败 → trigger_runs 记 failed（detail=校验消息）+ 槽位消费 + emit 事件；无弹窗、不自动重试。
+- 管道缺失/步骤非法 → failed + **自动停用调度**（防每轮刷失败）。
+- 事件 `scheduler://event` 负载 camelCase，`runId` 用 `skip_serializing_if` 缺省省略（前端类型须 `runId?:` 可选）。
+
+### 4. Validation & Error Matrix
+- 到期 & 管道缺失 → failed + 停用；到期 & AI 校验败 → failed；到期 & 互斥冲突 → skipped；到期 & 补跑关 → skipped；其余 → fired/catch_up。
+
+### 5. Good/Base/Bad Cases
+- Good：重启后 due_slot 命中最新错过槽位 → catch_up 触发，trigger_runs 带 run_id 关联。
+- Base：准点触发 → fired。
+- Bad：为错过槽位逐个补跑（错）；互斥冲突时自旋等待（错，直接 skipped）。
+
+### 6. Tests Required
+- 槽位纯函数单测（固定 NaiveDateTime 注入）：跨日 23:50/00:10、跨周、ISO 年界（2027-01-01→2026-W53）、错过 3 槽只补最新、新建不追史。
+- `consume_slot_and_record` 原子性 + 调度缺失回滚测试。
+
+### 7. Wrong vs Correct
+#### Wrong
+```rust
+// 补跑开关被忽略：错过即照常执行
+run_pipeline(...); // schedule.catch_up 从未读取
+```
+#### Correct
+```rust
+if !schedule.catch_up && is_missed {
+    consume_slot_and_record(OUTCOME_SKIPPED, "错过触发时刻，补跑已关闭");
+    return;
+}
+```
+
+### 附：时间窗步骤注入模式
+collect-period 需要「非文件输入」：`PipelineRunSpec.period_context` + 开头插入合成 FileJob（`fileName = report_title.unwrap_or("时段内容") + ".md"`，create-note 标题即取文件名去扩展名）；上下文挂 FileJob 而非走 StepExecutor::run 签名（该签名无 spec 参数）。手动加 collect-period 而无上下文 → 该作业明确失败。

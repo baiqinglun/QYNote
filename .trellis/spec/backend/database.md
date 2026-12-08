@@ -157,6 +157,11 @@ export function runMigrations() {
 }
 ```
 
+> **Warning**: 本项目（Tauri + Rust）实际迁移在 `storage/schema.rs`（`SCHEMA_V<n>` 常量，`BEGIN; ...;
+> INSERT INTO schema_version (version) VALUES (n); COMMIT;` 增量格式）+ `storage/db.rs`
+> `migrations()` 清单注册。**db.rs 测试硬编码断言 `schema version == 最新版` 与全表名单**
+> ——新增迁移必须同步这两处断言，否则 `cargo test` 的迁移测试必红（learned 2026-12-07，v16 两表迁移实践）。
+
 ---
 
 ## Quick Reference
