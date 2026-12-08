@@ -1,4 +1,5 @@
 import {
+  encodeDrawioMessage,
   buildDrawioExitAction,
   buildDrawioLoadAction,
   createDrawioSaveDebouncer,
@@ -53,7 +54,7 @@ function assert(condition: boolean, message: string): void {
   );
   // 非法形态
   assert(parseDrawioEmbedEvent(null) === null, "null 应拒绝");
-  assert(parseDrawioEmbedEvent("hello") === null, "字符串应拒绝");
+  assert(parseDrawioEmbedEvent("hello") === null, "非 JSON 字符串应拒绝");
   assert(parseDrawioEmbedEvent({}) === null, "缺 event 应拒绝");
   assert(parseDrawioEmbedEvent({ event: "export", data: "x" }) === null, "未知事件应拒绝");
   assert(parseDrawioEmbedEvent({ event: "save" }) === null, "save 缺 xml 应拒绝");
@@ -61,6 +62,33 @@ function assert(condition: boolean, message: string): void {
   assert(
     parseDrawioEmbedEvent({ event: "init", xml: "<extra/>" }) !== null,
     "init 允许多余键（宽松放行）",
+  );
+  // JSON 字符串形态（v32.8.2 实证：drawio 实发为 stringify 后的字符串）
+  assert(
+    parseDrawioEmbedEvent(JSON.stringify({ event: "init" }))?.event === "init",
+    "字符串 init 应解析",
+  );
+  const stringSave = parseDrawioEmbedEvent(
+    JSON.stringify({ event: "autosave", xml: "<mxfile/>" }),
+  );
+  assert(
+    stringSave !== null && stringSave.event === "autosave" && stringSave.event === "autosave" && (stringSave as { xml: string }).xml === "<mxfile/>",
+    "字符串 autosave 应解析并携带 xml",
+  );
+  assert(
+    parseDrawioEmbedEvent(JSON.stringify({ event: "export" })) === null,
+    "字符串未知事件应拒绝",
+  );
+  assert(parseDrawioEmbedEvent("42") === null, "JSON 数字串应拒绝");
+  // 编码侧：宿主 → drawio 必须是 JSON 字符串
+  assert(
+    encodeDrawioMessage(buildDrawioLoadAction("<mxfile/>")) ===
+      JSON.stringify({ action: "load", xml: "<mxfile/>", autosave: 1 }),
+    "load 编码应为 JSON 字符串",
+  );
+  assert(
+    encodeDrawioMessage(buildDrawioExitAction()) === JSON.stringify({ action: "exit" }),
+    "exit 编码应为 JSON 字符串",
   );
 }
 
