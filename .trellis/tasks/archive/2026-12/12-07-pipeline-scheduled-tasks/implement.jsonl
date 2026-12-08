@@ -1,0 +1,7 @@
+{"file": ".trellis/tasks/12-07-pipeline-scheduled-tasks/research.md", "reason": "10 题代码事实与 11 条坑（迁移硬编码断言/互斥/事件过滤/AI 无头调用等），实现必读"}
+{"file": ".trellis/spec/backend/tauri-rust.md", "reason": "Tauri+Rust 分层与命令注册规范"}
+{"file": ".trellis/spec/backend/database.md", "reason": "SQLite 迁移与存储规范（v16 新表遵循）"}
+{"file": ".trellis/spec/backend/api-patterns.md", "reason": "命令/错误处理模式"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "AppResult/AppError 约定"}
+{"file": ".trellis/spec/backend/type-safety.md", "reason": "serde camelCase 与类型约定"}
+{"file": ".trellis/spec/backend/quality.md", "reason": "后端质量与测试要求"}

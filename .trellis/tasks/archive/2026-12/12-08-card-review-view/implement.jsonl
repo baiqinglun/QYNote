@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/react-pitfalls.md", "reason": "React 组件与 hooks 防坑"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "类型与导入规范"}
+{"file": ".trellis/spec/frontend/components.md", "reason": "组件与空态规范"}
+{"file": ".trellis/spec/frontend/css-design.md", "reason": "设计令牌与样式约定"}

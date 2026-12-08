@@ -18,7 +18,9 @@
   "commit": null,
   "pr_url": null,
   "subtasks": [],
-  "children": [],
+  "children": [
+    "12-07-pipeline-scheduled-tasks"
+  ],
   "parent": null,
   "relatedFiles": [],
   "notes": "",

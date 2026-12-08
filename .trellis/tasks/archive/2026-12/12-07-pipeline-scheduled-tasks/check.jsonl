@@ -1,0 +1,4 @@
+{"file": ".trellis/tasks/12-07-pipeline-scheduled-tasks/research.md", "reason": "对照坑清单核验实现是否规避（11 条坑逐条检查）"}
+{"file": ".trellis/spec/backend/quality.md", "reason": "后端质量检查基线"}
+{"file": ".trellis/spec/frontend/quality.md", "reason": "前端质量检查基线"}
+{"file": ".trellis/spec/frontend/react-pitfalls.md", "reason": "前端组件改动防坑"}
