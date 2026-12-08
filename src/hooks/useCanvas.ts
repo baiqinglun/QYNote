@@ -16,7 +16,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import { scheduleAutoSave } from "../lib/autoSave";
+import { markAutoSavePending, registerExitFlush } from "../lib/autoSave";
 import type { CanvasItem, CanvasUpsertItemPatch } from "../lib/types";
 
 /** 单画布项查询键（多画布：缓存与失效均按画布 id 分桶） */
@@ -259,8 +259,9 @@ export function useCanvas(canvasId: string) {
   }, [queryClient]);
 
   const scheduleSave = useCallback(() => {
-    scheduleAutoSave(saveTimerRef, () => { void runSaveLoop(); });
-  }, [runSaveLoop]);
+    // 退出保存模型：只挂起标记，不按 5 秒定时落盘；由卸载 flush / 窗口关闭 flush 统一写盘
+    markAutoSavePending(saveTimerRef);
+  }, []);
 
   /** 立即保存（组件卸载 / section 切换时调用） */
   const flush = useCallback(async () => {
@@ -275,6 +276,11 @@ export function useCanvas(canvasId: string) {
   useEffect(() => {
     flushRef.current = flush;
   }, [flush]);
+
+  // 退出保存：窗口关闭 / pagehide 时，有挂起改动才写盘
+  useEffect(() => registerExitFlush(() => {
+    if (saveTimerRef.current !== null) return flushRef.current();
+  }), []);
 
   // 卸载时 flush（section 切换即 CanvasView 卸载）
   useEffect(() => {

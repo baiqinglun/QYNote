@@ -1,5 +1,5 @@
-import { useEffect, useRef, useSyncExternalStore } from "react";
-import { scheduleAutoSave } from "../lib/autoSave";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import { registerExitFlush } from "../lib/autoSave";
 
 const KEY = "qynote-auto-save";
 const EVENT = "qynote-auto-save-change";
@@ -27,27 +27,42 @@ export function setAutoSaveEnabled(value: boolean): void {
   window.dispatchEvent(new Event(EVENT));
 }
 
+/**
+ * 笔记/表格编辑器的自动保存：不按定时落盘，只在「退出时机」保存挂起改动——
+ * 1. 全局注册表：窗口关闭请求 / pagehide 时执行（registerExitFlush）；
+ * 2. 组件卸载（切换笔记 / 关闭编辑器）时立即执行。
+ */
 export function useAutoSave(dirty: boolean, pending: boolean, snapshot: string, save: () => Promise<boolean>): void {
   const active = useAutoSaveEnabled();
   const saveRef = useRef(save);
   const snapshotRef = useRef(snapshot);
-  const timerRef = useRef<number | null>(null);
+  const dirtyRef = useRef(dirty);
+  const pendingRef = useRef(pending);
   const failedSnapshot = useRef<string | null>(null);
   saveRef.current = save;
   snapshotRef.current = snapshot;
-  useEffect(() => {
-    if (!active || !dirty || pending || snapshot === failedSnapshot.current) {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-      timerRef.current = null;
+  dirtyRef.current = dirty;
+  pendingRef.current = pending;
+
+  const flush = useCallback(async () => {
+    // 与旧定时保存同一准入条件：开关开启 + 有效改动 + 无在途保存 + 上次失败后内容未变（避免无意义重试）
+    if (!active || !dirtyRef.current || pendingRef.current || snapshotRef.current === failedSnapshot.current) {
       return;
     }
-    scheduleAutoSave(timerRef, () => {
-      const savingSnapshot = snapshotRef.current;
-      void saveRef.current().then((success) => { failedSnapshot.current = success ? null : savingSnapshot; });
-    });
-  }, [active, dirty, pending, snapshot]);
+    const savingSnapshot = snapshotRef.current;
+    const success = await saveRef.current().catch(() => false);
+    failedSnapshot.current = success ? null : savingSnapshot;
+  }, [active]);
+  const flushRef = useRef(flush);
+  useEffect(() => {
+    flushRef.current = flush;
+  }, [flush]);
+
+  // 退出保存：窗口关闭 / pagehide 时统一执行
+  useEffect(() => registerExitFlush(() => flushRef.current()), []);
+
+  // 卸载（切换笔记 / 关闭编辑器）时保存挂起改动
   useEffect(() => () => {
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = null;
+    void flushRef.current();
   }, []);
 }

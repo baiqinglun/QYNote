@@ -19,7 +19,7 @@ import type { SketchDoc, SketchListItem } from "../lib/types";
 
 export const SKETCHES_QUERY_KEY = ["sketches"] as const;
 
-import { scheduleAutoSave } from "../lib/autoSave";
+import { markAutoSavePending, registerExitFlush } from "../lib/autoSave";
 
 /** QYNote 手绘文件默认画布背景色（与官方 .excalidraw 默认一致） */
 export const SKETCH_DEFAULT_BACKGROUND = "#ffffff";
@@ -353,8 +353,9 @@ export function useSketches(initialFile: string | null = null) {
   }, [queryClient]);
 
   const scheduleSave = useCallback(() => {
-    scheduleAutoSave(saveTimerRef, () => { void runSaveLoop().catch(() => {}); });
-  }, [runSaveLoop]);
+    // 退出保存模型：只挂起标记，不按 5 秒定时落盘；由卸载 flush / 窗口关闭 flush 统一写盘
+    markAutoSavePending(saveTimerRef);
+  }, []);
 
   /** 立即保存（切文档 / 卸载 / 改名前调用） */
   const flush = useCallback(async () => {
@@ -371,6 +372,11 @@ export function useSketches(initialFile: string | null = null) {
   useEffect(() => {
     flushRef.current = flush;
   }, [flush]);
+
+  // 退出保存：窗口关闭 / pagehide 时，有挂起改动才写盘
+  useEffect(() => registerExitFlush(() => {
+    if (saveTimerRef.current !== null) return flushRef.current();
+  }), []);
 
   // 卸载时 flush（section 切换即 SketchView 卸载）
   useEffect(() => {

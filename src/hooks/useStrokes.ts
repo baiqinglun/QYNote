@@ -26,7 +26,7 @@ export function canvasStrokesQueryKey(canvasId: string): readonly unknown[] {
   return ["canvas-strokes", canvasId];
 }
 
-import { scheduleAutoSave } from "../lib/autoSave";
+import { markAutoSavePending, registerExitFlush } from "../lib/autoSave";
 
 /** 撤销栈上限（PRD D6：会话内操作栈） */
 const UNDO_STACK_LIMIT = 100;
@@ -240,9 +240,9 @@ export function useStrokes(canvasId: string) {
     [],
   );
 
-  /** 排队防抖保存 */
+  /** 排队保存（退出保存模型：只挂起标记，由卸载 flush / 窗口关闭 flush 统一写盘） */
   const scheduleSave = useCallback(() => {
-    scheduleAutoSave(saveTimerRef, () => { void runSaveLoopRef.current(); });
+    markAutoSavePending(saveTimerRef);
   }, []);
 
   // ---------------------------------------------------------------------------
@@ -516,6 +516,11 @@ export function useStrokes(canvasId: string) {
   useEffect(() => {
     flushRef.current = flush;
   }, [flush]);
+
+  // 退出保存：窗口关闭 / pagehide 时，有挂起改动才写盘
+  useEffect(() => registerExitFlush(() => {
+    if (saveTimerRef.current !== null) return flushRef.current();
+  }), []);
 
   // 卸载时 flush（section 切换即 CanvasView 卸载）
   useEffect(() => {
