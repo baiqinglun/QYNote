@@ -13,6 +13,7 @@ pub mod notes;
 pub mod picgo;
 pub mod pipeline;
 pub mod resources;
+pub mod schedule;
 pub mod sketches;
 pub mod sync;
 pub mod templates;

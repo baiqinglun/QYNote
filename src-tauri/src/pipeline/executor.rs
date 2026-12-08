@@ -31,17 +31,23 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::ai::consolidate;
 use crate::ai::model::AiConfig;
+use crate::diary;
 use crate::error::{AppError, AppResult};
+use crate::jobs::model::{
+    local_window_ms_bounds, local_window_utc_bounds, utc_to_local_display, PeriodContext,
+    PeriodSources,
+};
 use crate::notes::model::{CreateNoteInput, NoteProperty, SaveInput};
 use crate::notes::service as notes_service;
 use crate::resources::model::ResourceCategory;
 use crate::resources::service as resources_service;
 use crate::storage::library::LibraryState;
 use crate::templates::store::{self as templates_store, NoteTemplate};
+use crate::todos;
 
 use super::model::{
-    PipelineDef, PipelineStep, RunSummaryItem, STEP_AI_TEMPLATE, STEP_CREATE_NOTE,
-    STEP_PDF_EXTRACT, STEP_SAVE_RESOURCE,
+    PipelineDef, PipelineStep, RunSummaryItem, STEP_AI_TEMPLATE, STEP_COLLECT_PERIOD,
+    STEP_CREATE_NOTE, STEP_PDF_EXTRACT, STEP_SAVE_RESOURCE, STEP_WRITE_DIARY,
 };
 use super::{pdf, store};
 
@@ -133,13 +139,16 @@ pub trait StepDeps: Send + Sync {
     fn load_template(&self, file_name: &str) -> AppResult<NoteTemplate>;
     /// 读取并校验 AI 配置。
     fn ai_config(&self) -> AppResult<AiConfig>;
-    /// 运行开始：插入 `running` 行。
+    /// 运行开始：插入 `running` 行（`source` 区分 manual/zotero/scheduled，
+    /// `schedule_id` 仅定时触发时关联调度）。
     fn begin_run(
         &self,
         run_id: &str,
         pipeline_id: Option<&str>,
         pipeline_name: &str,
         total_files: usize,
+        source: &str,
+        schedule_id: Option<&str>,
     ) -> AppResult<()>;
     /// 运行结束：更新状态与摘要。
     fn finish_run(
@@ -149,6 +158,13 @@ pub trait StepDeps: Send + Sync {
         ok_files: usize,
         summary: &[RunSummaryItem],
     ) -> AppResult<()>;
+    /// 收集时段内容（collect-period，任务 12-07 §5.2）：按时间窗与来源开关
+    /// 汇总日记 / 已完成待办 / 笔记动态；无内容的来源返回 `None`。
+    fn collect_period(&self, context: &PeriodContext, sources: &PeriodSources)
+        -> AppResult<CollectedPeriod>;
+    /// 写日记小节（write-diary）：目标日日记的 `## {heading}` 小节存在则整节
+    /// 替换，否则文末追加（不破坏用户原文）。
+    fn write_diary_section(&self, date: &str, heading: &str, section_md: &str) -> AppResult<()>;
 }
 
 /// 生产实现：每次调用各自短暂持 `LibraryState` 锁（跨线程安全，不跨 await 持锁）。
@@ -247,13 +263,23 @@ impl StepDeps for AppStepDeps {
         pipeline_id: Option<&str>,
         pipeline_name: &str,
         total_files: usize,
+        source: &str,
+        schedule_id: Option<&str>,
     ) -> AppResult<()> {
         let state = self.app.state::<LibraryState>();
         let rt = state
             .0
             .lock()
             .map_err(|_| AppError::Storage("笔记库状态不可用（锁已被污染）".to_string()))?;
-        store::insert_run(&rt.conn, run_id, pipeline_id, pipeline_name, total_files)
+        store::insert_run(
+            &rt.conn,
+            run_id,
+            pipeline_id,
+            pipeline_name,
+            total_files,
+            source,
+            schedule_id,
+        )
     }
 
     fn finish_run(
@@ -269,6 +295,40 @@ impl StepDeps for AppStepDeps {
             .lock()
             .map_err(|_| AppError::Storage("笔记库状态不可用（锁已被污染）".to_string()))?;
         store::finish_run(&rt.conn, run_id, status, ok_files, summary)
+    }
+
+    fn collect_period(
+        &self,
+        context: &PeriodContext,
+        sources: &PeriodSources,
+    ) -> AppResult<CollectedPeriod> {
+        // 短锁只取路径；notes 查询在回调内再次短暂持锁
+        let (diary_dir, todos_dir) = {
+            let state = self.app.state::<LibraryState>();
+            let rt = state
+                .0
+                .lock()
+                .map_err(|_| AppError::Storage("笔记库状态不可用（锁已被污染）".to_string()))?;
+            (rt.paths.diary_dir.clone(), rt.paths.todos_dir.clone())
+        };
+        collect_period_impl(&diary_dir, &todos_dir, |start, end| {
+            let state = self.app.state::<LibraryState>();
+            let rt = state
+                .0
+                .lock()
+                .map_err(|_| AppError::Storage("笔记库状态不可用（锁已被污染）".to_string()))?;
+            notes_service::list_notes_in_window(&rt.conn, start, end)
+        }, context, sources)
+    }
+
+    fn write_diary_section(&self, date: &str, heading: &str, section_md: &str) -> AppResult<()> {
+        let state = self.app.state::<LibraryState>();
+        let rt = state
+            .0
+            .lock()
+            .map_err(|_| AppError::Storage("笔记库状态不可用（锁已被污染）".to_string()))?;
+        let diary_dir = rt.paths.diary_dir.clone();
+        write_diary_section_at(&diary_dir, date, heading, section_md)
     }
 }
 
@@ -381,6 +441,11 @@ pub struct FileJob {
     pub resource_link_md: Option<String>,
     /// 文献元数据区正文（R4）：有值时 create-note 组合为「元数据区 + 分隔线 + AI 内容」。
     pub metadata_note_md: Option<String>,
+    /// 时段上下文（任务 12-07）：仅 collect-period 的合成作业携带；普通文件作业
+    /// 为 `None`（collect-period / write-diary 据此明确失败）。
+    pub period_context: Option<PeriodContext>,
+    /// 是否为时段合成作业（不对应磁盘文件，免于 PDF 预过滤）。
+    synthetic: bool,
 }
 
 impl FileJob {
@@ -403,6 +468,8 @@ impl FileJob {
             metadata_context: None,
             resource_link_md: None,
             metadata_note_md: None,
+            period_context: None,
+            synthetic: false,
         }
     }
 
@@ -480,6 +547,8 @@ pub fn step_label(step_type: &str) -> &'static str {
         STEP_PDF_EXTRACT => "PDF 解析",
         STEP_AI_TEMPLATE => "AI 模板解析",
         STEP_CREATE_NOTE => "生成笔记",
+        STEP_COLLECT_PERIOD => "收集时段内容",
+        STEP_WRITE_DIARY => "写入日记",
         _ => "步骤",
     }
 }
@@ -764,6 +833,256 @@ impl StepExecutor for CreateNoteStep {
 }
 
 // ---------------------------------------------------------------------------
+// 时段收集（collect-period / write-diary，任务 12-07 §5.2–§5.3）
+// ---------------------------------------------------------------------------
+
+/// collect-period 三来源收集结果（`None` = 该来源窗口内无内容）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CollectedPeriod {
+    /// 日记片段（多日以 `### 日期` 分节）。
+    pub diary_md: Option<String>,
+    /// 已完成待办列表片段（`- [x] 标题（四象限标签）`）。
+    pub todos_md: Option<String>,
+    /// 笔记动态片段（`- 《标题》（本地时间）`）。
+    pub notes_md: Option<String>,
+}
+
+impl CollectedPeriod {
+    /// 三来源全空。
+    fn all_empty(&self) -> bool {
+        self.diary_md.is_none() && self.todos_md.is_none() && self.notes_md.is_none()
+    }
+}
+
+/// 四象限类型 → 中文标签（归纳输入展示用）。
+fn todo_type_label(todo_type: todos::store::TodoType) -> &'static str {
+    match todo_type {
+        todos::store::TodoType::ImportantUrgent => "重要紧急",
+        todos::store::TodoType::ImportantNotUrgent => "重要不紧急",
+        todos::store::TodoType::UrgentNotImportant => "紧急不重要",
+        todos::store::TodoType::Normal => "普通",
+    }
+}
+
+/// 日记片段：窗口内（含头含尾，`YYYY-MM-DD` 字典序）非空日记按日期升序，
+/// 多日以 `### 日期` 分节拼接；无内容返回 `None`。
+pub(crate) fn collect_diary_markdown(
+    dir: &Path,
+    start_date: &str,
+    end_date: &str,
+) -> AppResult<Option<String>> {
+    let entries = diary::store::list_entries(dir)?;
+    let mut sections = Vec::new();
+    for meta in entries {
+        if meta.entry_date.as_str() < start_date || meta.entry_date.as_str() > end_date {
+            continue;
+        }
+        let date = diary::store::parse_entry_date(&meta.entry_date)?;
+        let entry = diary::store::get_entry(dir, date)?;
+        let content = entry.content.trim();
+        if content.is_empty() {
+            continue;
+        }
+        sections.push(format!("### {}\n\n{content}", meta.entry_date));
+    }
+    Ok((!sections.is_empty()).then(|| sections.join("\n\n")))
+}
+
+/// 已完成待办片段：`done && completed_at` 落在 `[ms_start, ms_end)` 的条目，
+/// 升序输出 `- [x] 标题（四象限标签）`；无内容返回 `None`。
+/// 旧数据（done 但无 completedAt）不参与窗口收集（PRD 不追溯历史）；
+/// done=false 的条目即使残留 completed_at 也排除（以服务端 done 标志为准）。
+pub(crate) fn collect_todos_markdown(
+    dir: &Path,
+    ms_start: i64,
+    ms_end: i64,
+) -> AppResult<Option<String>> {
+    let items = todos::store::list(dir)?;
+    let mut lines = Vec::new();
+    for item in items {
+        if !item.done {
+            continue;
+        }
+        let Some(completed_at) = item.completed_at else {
+            continue;
+        };
+        let ts = completed_at as i64;
+        if ts < ms_start || ts >= ms_end {
+            continue;
+        }
+        lines.push(format!(
+            "- [x] {}（{}）",
+            item.title.trim(),
+            todo_type_label(item.todo_type)
+        ));
+    }
+    Ok((!lines.is_empty()).then(|| lines.join("\n")))
+}
+
+/// 笔记动态片段：窗口查询结果（title, updated_at UTC RFC3339）按 updated_at
+/// 升序输出 `- 《标题》（本地时间）`；无内容返回 `None`。
+pub(crate) fn collect_notes_markdown(items: Vec<(String, String)>) -> Option<String> {
+    if items.is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = items
+        .into_iter()
+        .map(|(title, updated_at)| {
+            format!("- 《{}》（{}）", title.trim(), utc_to_local_display(&updated_at))
+        })
+        .collect();
+    Some(lines.join("\n"))
+}
+
+/// collect-period 共享实现：diary/todos 走目录，notes 经回调短暂持锁查询
+/// （生产传入 LibraryState 短锁闭包，测试注入裸数据）。
+pub(crate) fn collect_period_impl(
+    diary_dir: &Path,
+    todos_dir: &Path,
+    notes_fetch: impl FnOnce(&str, &str) -> AppResult<Vec<(String, String)>>,
+    context: &PeriodContext,
+    sources: &PeriodSources,
+) -> AppResult<CollectedPeriod> {
+    let (start_utc, end_utc) =
+        local_window_utc_bounds(&context.window_start_date, &context.window_end_date)?;
+    let (ms_start, ms_end) =
+        local_window_ms_bounds(&context.window_start_date, &context.window_end_date)?;
+    let diary_md = if sources.diary {
+        collect_diary_markdown(diary_dir, &context.window_start_date, &context.window_end_date)?
+    } else {
+        None
+    };
+    let todos_md = if sources.todos {
+        collect_todos_markdown(todos_dir, ms_start, ms_end)?
+    } else {
+        None
+    };
+    let notes_md = if sources.notes {
+        collect_notes_markdown(notes_fetch(&start_utc, &end_utc)?)
+    } else {
+        None
+    };
+    Ok(CollectedPeriod {
+        diary_md,
+        todos_md,
+        notes_md,
+    })
+}
+
+/// write-diary 小节写入（共享实现，纯目录操作）：读原文 → 小节合并 → 原子写回。
+/// `date` 经 `parse_entry_date` 校验（先于任何路径构造）。
+pub(crate) fn write_diary_section_at(
+    diary_dir: &Path,
+    date: &str,
+    heading: &str,
+    section_md: &str,
+) -> AppResult<()> {
+    let date = diary::store::parse_entry_date(date)?;
+    let entry = diary::store::get_entry(diary_dir, date)?;
+    let merged = diary::store::merge_section(&entry.content, heading, section_md);
+    diary::store::save_entry(diary_dir, date, &merged)?;
+    Ok(())
+}
+
+/// 组装 collect-period 的 Markdown（design §5.3）：无内容的来源该节写
+/// 「（本时段无记录）」；三节全空 → `Err`（对应 JobState::Failed）。
+pub fn assemble_period_markdown(
+    context: &PeriodContext,
+    collected: &CollectedPeriod,
+) -> Result<String, String> {
+    if collected.all_empty() {
+        return Err("时段内无任何可归纳内容".to_string());
+    }
+    let range = if context.window_start_date == context.window_end_date {
+        context.window_start_date.clone()
+    } else {
+        format!("{} ~ {}", context.window_start_date, context.window_end_date)
+    };
+    let section = |title: &str, body: Option<&String>| -> String {
+        format!(
+            "## {title}\n\n{}\n",
+            body.map(String::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("（本时段无记录）")
+        )
+    };
+    let mut out = format!("# 时段内容（{range}）\n\n");
+    out.push_str(&section("日记", collected.diary_md.as_ref()));
+    out.push('\n');
+    out.push_str(&section("已完成待办", collected.todos_md.as_ref()));
+    out.push('\n');
+    out.push_str(&section("笔记动态", collected.notes_md.as_ref()));
+    Ok(out)
+}
+
+/// `collect-period`：时段内容 → 合成 Markdown（job.text_buf）。
+/// 需要 `PeriodContext`（定时触发或运行对话框注入）；普通文件作业缺上下文即失败。
+pub struct CollectPeriodStep;
+
+impl StepExecutor for CollectPeriodStep {
+    fn run(
+        &self,
+        step: &PipelineStep,
+        deps: &dyn StepDeps,
+        job: &mut FileJob,
+    ) -> Result<String, String> {
+        let PipelineStep::CollectPeriod { sources } = step else {
+            return Err("步骤参数与执行器不匹配".to_string());
+        };
+        let Some(context) = job.period_context.as_ref() else {
+            return Err("collect-period 需要时段上下文（定时触发或运行对话框选择时间窗）".to_string());
+        };
+        // 生效来源 = 步骤配置 ∩ 上下文允许（两者都开才收集）
+        let effective = PeriodSources {
+            diary: sources.diary && context.sources.diary,
+            todos: sources.todos && context.sources.todos,
+            notes: sources.notes && context.sources.notes,
+        };
+        let collected = deps
+            .collect_period(context, &effective)
+            .map_err(|err| err.to_string())?;
+        let markdown = assemble_period_markdown(context, &collected)?;
+        let chars = markdown.chars().count();
+        job.text_buf = Some(markdown);
+        Ok(format!("已收集时段内容 {chars} 字符"))
+    }
+}
+
+/// `write-diary`：上游 ai-template 产物 → 目标日记小节（存在则整节替换）。
+/// 需要 `filled_content` + `PeriodContext.diaryTargetDate`，二者缺一即失败。
+pub struct WriteDiaryStep;
+
+impl StepExecutor for WriteDiaryStep {
+    fn run(
+        &self,
+        step: &PipelineStep,
+        deps: &dyn StepDeps,
+        job: &mut FileJob,
+    ) -> Result<String, String> {
+        let PipelineStep::WriteDiary { heading } = step else {
+            return Err("步骤参数与执行器不匹配".to_string());
+        };
+        let Some(filled) = job.filled_content.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        else {
+            return Err("缺少写入内容，前面必须有「AI 模板解析」步骤".to_string());
+        };
+        let Some(date) = job
+            .period_context
+            .as_ref()
+            .and_then(|ctx| ctx.diary_target_date.clone())
+        else {
+            return Err(
+                "需要目标日记日期（定时触发或运行对话框的时间窗提供）".to_string(),
+            );
+        };
+        deps.write_diary_section(&date, heading, filled)
+            .map_err(|err| err.to_string())?;
+        Ok(format!("已写入日记 {date} 的「{heading}」小节"))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 执行器注册表
 // ---------------------------------------------------------------------------
 
@@ -773,6 +1092,8 @@ pub struct ExecutorRegistry {
     pdf_extract: Arc<dyn StepExecutor>,
     ai_template: Arc<dyn StepExecutor>,
     create_note: Arc<dyn StepExecutor>,
+    collect_period: Arc<dyn StepExecutor>,
+    write_diary: Arc<dyn StepExecutor>,
 }
 
 impl ExecutorRegistry {
@@ -788,6 +1109,8 @@ impl ExecutorRegistry {
             pdf_extract: Arc::new(PdfExtractStep),
             ai_template: Arc::new(AiTemplateStep::new(llm)),
             create_note: Arc::new(CreateNoteStep),
+            collect_period: Arc::new(CollectPeriodStep),
+            write_diary: Arc::new(WriteDiaryStep),
         }
     }
 
@@ -797,6 +1120,8 @@ impl ExecutorRegistry {
             STEP_PDF_EXTRACT => Some(&self.pdf_extract),
             STEP_AI_TEMPLATE => Some(&self.ai_template),
             STEP_CREATE_NOTE => Some(&self.create_note),
+            STEP_COLLECT_PERIOD => Some(&self.collect_period),
+            STEP_WRITE_DIARY => Some(&self.write_diary),
             _ => None,
         }
     }
@@ -855,6 +1180,13 @@ pub struct PipelineRunSpec {
     pub pipeline: PipelineDef,
     pub file_paths: Vec<PathBuf>,
     pub job_context: Option<JobSeedContext>,
+    /// 时段上下文（任务 12-07）：定时触发 / 运行对话框选择时间窗时给出，
+    /// 含 collect-period 的管道据此插入合成作业；其余保持 `None`。
+    pub period_context: Option<PeriodContext>,
+    /// 运行来源（pipeline_runs.source 列）：manual | zotero | scheduled。
+    pub source: &'static str,
+    /// 关联调度 id（仅定时触发时给出；pipeline_runs.schedule_id 列）。
+    pub schedule_id: Option<String>,
 }
 
 /// Mutex 锁恢复：锁被污染（工作线程 panic 后）时取回内部数据继续，
@@ -878,29 +1210,59 @@ pub fn run_pipeline(
     sink: Arc<dyn ProgressSink>,
 ) -> RunOutcome {
     let steps = spec.pipeline.steps.clone();
-    let total_files = spec.file_paths.len();
     let run_id = spec.run_id.clone();
     let pipeline_id = spec.pipeline.id.clone();
     let pipeline_name = spec.pipeline.name.clone();
-    if let Err(err) = deps.begin_run(&run_id, Some(&pipeline_id), &pipeline_name, total_files) {
-        log::warn!("登记管道运行失败（继续执行）: {err}");
+
+    // ---- 时段合成作业（任务 12-07 §5.1）：有 PeriodContext 且管道含
+    // collect-period 时，在文件队列头部插入一个不对应磁盘文件的合成 FileJob，
+    // 文件名 = 周报标题（无则「时段内容」）+ `.md`（周报链的 create-note
+    // 标题 = 文件名去扩展名 → 自动得到「周报 2026-W49」）；file_paths 不变。 ----
+    let mut synthetic_job: Option<FileJob> = None;
+    if let Some(context) = spec.period_context.as_ref() {
+        if steps
+            .iter()
+            .any(|s| matches!(s, PipelineStep::CollectPeriod { .. }))
+        {
+            let title = context
+                .report_title
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "时段内容".to_string());
+            let mut job = FileJob::new(format!("{title}.md"), PathBuf::new());
+            job.period_context = Some(context.clone());
+            job.synthetic = true;
+            synthetic_job = Some(job);
+        }
     }
 
-    let jobs: Vec<Arc<Mutex<FileJob>>> = spec
-        .file_paths
-        .iter()
-        .map(|path| {
-            let file_name = path
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| path.display().to_string());
-            let mut job = FileJob::new(file_name, path.clone());
-            if let Some(ctx) = &spec.job_context {
-                job.apply_seed_context(ctx);
-            }
-            Arc::new(Mutex::new(job))
-        })
-        .collect();
+    let mut jobs: Vec<Arc<Mutex<FileJob>>> = Vec::with_capacity(spec.file_paths.len() + 1);
+    if let Some(job) = synthetic_job {
+        jobs.push(Arc::new(Mutex::new(job)));
+    }
+    for path in &spec.file_paths {
+        let file_name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.display().to_string());
+        let mut job = FileJob::new(file_name, path.clone());
+        if let Some(ctx) = &spec.job_context {
+            job.apply_seed_context(ctx);
+        }
+        jobs.push(Arc::new(Mutex::new(job)));
+    }
+    let total_files = jobs.len();
+
+    if let Err(err) = deps.begin_run(
+        &run_id,
+        Some(&pipeline_id),
+        &pipeline_name,
+        total_files,
+        spec.source,
+        spec.schedule_id.as_deref(),
+    ) {
+        log::warn!("登记管道运行失败（继续执行）: {err}");
+    }
 
     let ok_count = Arc::new(AtomicUsize::new(0));
     let first_step_type = steps
@@ -908,11 +1270,13 @@ pub fn run_pipeline(
         .map(|s| s.step_type().to_string())
         .unwrap_or_else(|| "run".to_string());
 
-    // ---- 预过滤（D3）：管道含 pdf-extract 时按扩展名跳过非 PDF 文件 ----
+    // ---- 预过滤（D3）：管道含 pdf-extract 时按扩展名跳过非 PDF 文件
+    //（时段合成作业不对应磁盘文件，豁免预过滤） ----
     let has_pdf_extract = steps.iter().any(|s| matches!(s, PipelineStep::PdfExtract));
     let queue = Arc::new(Mutex::new(VecDeque::<Arc<Mutex<FileJob>>>::new()));
     for job in &jobs {
-        let skip = has_pdf_extract && !lock_or_recover(job).is_pdf();
+        let skip =
+            has_pdf_extract && !lock_or_recover(job).synthetic && !lock_or_recover(job).is_pdf();
         if skip {
             let reason = "非 PDF 文件，已跳过".to_string();
             {
@@ -1186,7 +1550,13 @@ mod tests {
         notes_dir: PathBuf,
         resources_dir: PathBuf,
         templates_dir: PathBuf,
+        diary_dir: PathBuf,
+        todos_dir: PathBuf,
         config: AiConfig,
+        /// collect-period 的注入结果（返回前逐次弹出，空则全空）。
+        collected_queue: Mutex<Vec<CollectedPeriod>>,
+        /// write-diary 的调用记录 (date, heading, section)。
+        diary_writes: Mutex<Vec<(String, String, String)>>,
     }
 
     impl TestDeps {
@@ -1199,11 +1569,15 @@ mod tests {
                 notes_dir: dir.path().join("notes"),
                 resources_dir: dir.path().join("resources"),
                 templates_dir: dir.path().join("templates"),
+                diary_dir: dir.path().join("diary"),
+                todos_dir: dir.path().join("todos"),
                 config: AiConfig {
                     api_key: "sk-test".to_string(),
                     base_url: "https://ai.example.com".to_string(),
                     model: "test-model".to_string(),
                 },
+                collected_queue: Mutex::new(Vec::new()),
+                diary_writes: Mutex::new(Vec::new()),
             }
         }
     }
@@ -1267,9 +1641,19 @@ mod tests {
             pipeline_id: Option<&str>,
             pipeline_name: &str,
             total_files: usize,
+            source: &str,
+            schedule_id: Option<&str>,
         ) -> AppResult<()> {
             let conn = self.conn.lock().unwrap();
-            store::insert_run(&conn, run_id, pipeline_id, pipeline_name, total_files)
+            store::insert_run(
+                &conn,
+                run_id,
+                pipeline_id,
+                pipeline_name,
+                total_files,
+                source,
+                schedule_id,
+            )
         }
 
         fn finish_run(
@@ -1281,6 +1665,41 @@ mod tests {
         ) -> AppResult<()> {
             let conn = self.conn.lock().unwrap();
             store::finish_run(&conn, run_id, status, ok_files, summary)
+        }
+
+        fn collect_period(
+            &self,
+            context: &PeriodContext,
+            sources: &PeriodSources,
+        ) -> AppResult<CollectedPeriod> {
+            // 优先弹出预置结果；否则走真实收集器（tempdir fixture）
+            let preset = self.collected_queue.lock().unwrap().pop();
+            if let Some(collected) = preset {
+                // 来源开关仍生效：关闭的来源强制置空，保持与生产一致的语义
+                return Ok(CollectedPeriod {
+                    diary_md: sources.diary.then(|| collected.diary_md).flatten(),
+                    todos_md: sources.todos.then(|| collected.todos_md).flatten(),
+                    notes_md: sources.notes.then(|| collected.notes_md).flatten(),
+                });
+            }
+            collect_period_impl(
+                &self.diary_dir,
+                &self.todos_dir,
+                |start, end| {
+                    let conn = self.conn.lock().unwrap();
+                    notes_service::list_notes_in_window(&conn, start, end)
+                },
+                context,
+                sources,
+            )
+        }
+
+        fn write_diary_section(&self, date: &str, heading: &str, section_md: &str) -> AppResult<()> {
+            self.diary_writes
+                .lock()
+                .unwrap()
+                .push((date.to_string(), heading.to_string(), section_md.to_string()));
+            write_diary_section_at(&self.diary_dir, date, heading, section_md)
         }
     }
 
@@ -1503,6 +1922,9 @@ mod tests {
                 pipeline,
                 file_paths: files,
                 job_context: None,
+                period_context: None,
+                source: "manual",
+                schedule_id: None,
             },
             Arc::clone(&abort),
             Arc::clone(&sink) as Arc<dyn ProgressSink>,
@@ -1528,6 +1950,8 @@ mod tests {
             pdf_extract: Arc::clone(&registry_slots[1]),
             ai_template: Arc::clone(&registry_slots[2]),
             create_note: Arc::clone(&registry_slots[3]),
+            collect_period: FakeStep::ok("s5", &log),
+            write_diary: FakeStep::ok("s6", &log),
         };
 
         let files: Vec<PathBuf> = ["a.pdf", "b.pdf"]
@@ -1578,6 +2002,9 @@ mod tests {
             pdf_extract: FakeStep::failing("s2", &log, "b.pdf"),
             ai_template: FakeStep::ok("s3", &log),
             create_note: FakeStep::ok("s4", &log),
+            // 新槽位（任务 12-07）：本测试管道不含这两类步骤，仅补全注册表
+            collect_period: FakeStep::ok("s5", &log),
+            write_diary: FakeStep::ok("s6", &log),
         };
 
         let files: Vec<PathBuf> = ["a.pdf", "b.pdf", "c.pdf"]
@@ -1610,6 +2037,9 @@ mod tests {
             pdf_extract: FakeStep::failing("s2", &log, "b.pdf"),
             ai_template: FakeStep::ok("s3", &log),
             create_note: FakeStep::ok("s4", &log),
+            // 新槽位（任务 12-07）：本测试管道不含这两类步骤，仅补全注册表
+            collect_period: FakeStep::ok("s5", &log),
+            write_diary: FakeStep::ok("s6", &log),
         };
         let files: Vec<PathBuf> = ["a.pdf", "b.pdf"]
             .iter()
@@ -1640,6 +2070,9 @@ mod tests {
             pdf_extract: FakeStep::ok("s2", &log),
             ai_template: FakeStep::ok("s3", &log),
             create_note: FakeStep::ok("s4", &log),
+            // 新槽位（任务 12-07）：本测试管道不含这两类步骤，仅补全注册表
+            collect_period: FakeStep::ok("s5", &log),
+            write_diary: FakeStep::ok("s6", &log),
         };
 
         let files: Vec<PathBuf> = ["a.pdf", "b.pdf", "c.pdf"]
@@ -1652,6 +2085,9 @@ mod tests {
             pipeline: def(simple_steps()),
             file_paths: files,
             job_context: None,
+            period_context: None,
+            source: "manual",
+            schedule_id: None,
         };
         let handle = std::thread::spawn({
             let deps = Arc::clone(&deps);
@@ -1718,7 +2154,9 @@ mod tests {
             save_resource: step.clone(),
             pdf_extract: step.clone(),
             ai_template: step.clone(),
-            create_note: step,
+            create_note: step.clone(),
+            collect_period: step.clone(),
+            write_diary: step,
         };
         let files: Vec<PathBuf> = ["a.pdf", "b.pdf", "c.pdf", "d.pdf"]
             .iter()
@@ -1746,6 +2184,9 @@ mod tests {
             pdf_extract: FakeStep::ok("s2", &log),
             ai_template: FakeStep::ok("s3", &log),
             create_note: FakeStep::ok("s4", &log),
+            // 新槽位（任务 12-07）：本测试管道不含这两类步骤，仅补全注册表
+            collect_period: FakeStep::ok("s5", &log),
+            write_diary: FakeStep::ok("s6", &log),
         };
 
         // 含 pdf-extract：txt 被预过滤跳过，大小写 .PDF 通过
@@ -1795,6 +2236,9 @@ mod tests {
             pdf_extract: FakeStep::ok("s2", &log2),
             ai_template: FakeStep::ok("s3", &log2),
             create_note: FakeStep::ok("s4", &log2),
+            // 新槽位（任务 12-07）：本测试管道不含这两类步骤，仅补全注册表
+            collect_period: FakeStep::ok("s5", &log2),
+            write_diary: FakeStep::ok("s6", &log2),
         };
         let files2 = vec![plain_file(dir.path(), "b.txt")];
         let (outcome2, _sink2, _abort2) =
@@ -1811,6 +2255,8 @@ mod tests {
         assert!(registry.get(STEP_PDF_EXTRACT).is_some());
         assert!(registry.get(STEP_AI_TEMPLATE).is_some());
         assert!(registry.get(STEP_CREATE_NOTE).is_some());
+        assert!(registry.get(STEP_COLLECT_PERIOD).is_some());
+        assert!(registry.get(STEP_WRITE_DIARY).is_some());
     }
 
     // ---- 真实步骤 + 假 LLM 端到端（pdf fixture → ai-template → create-note）----
@@ -2207,5 +2653,517 @@ mod tests {
         drop(running);
         // 释放后可再次占用
         let _again = try_begin_run(&guard).unwrap();
+    }
+
+    // ---- 任务 12-07：时段收集 / 写日记 / 合成作业 ----
+
+    use crate::jobs::model::local_window_ms_bounds;
+
+    /// 造时段上下文：单日窗口 2026-12-06（diary_target_date 同日）。
+    fn daily_context(date: &str) -> PeriodContext {
+        PeriodContext {
+            window_start_date: date.to_string(),
+            window_end_date: date.to_string(),
+            diary_target_date: Some(date.to_string()),
+            report_title: None,
+            sources: PeriodSources::default(),
+            catch_up: false,
+        }
+    }
+
+    /// 造日记条目。
+    fn write_diary(dir: &Path, date: &str, content: &str) {
+        let parsed = diary::store::parse_entry_date(date).unwrap();
+        diary::store::save_entry(dir, parsed, content).unwrap();
+    }
+
+    /// 直接写 todos.json（可控制 completed_at，绕过 upsert 的 now 推断）。
+    fn write_todos_fixture(dir: &Path, entries: &[serde_json::Value]) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("todos.json"),
+            serde_json::to_string(entries).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn todo_fixture(
+        id: &str,
+        title: &str,
+        done: bool,
+        todo_type: &str,
+        completed_at: Option<u64>,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "title": title,
+            "done": done,
+            "type": todo_type,
+            "date": null,
+            "createdAt": 1u64,
+            "updatedAt": 2u64,
+            "completedAt": completed_at,
+        })
+    }
+
+    fn period_collector_test_setup() -> (tempfile::TempDir, TestDeps) {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = TestDeps::new(&dir);
+        (dir, deps)
+    }
+
+    #[test]
+    fn collect_period_collectors_filter_by_window() {
+        let (_dir, deps) = period_collector_test_setup();
+
+        // 日记：窗口内一天 + 窗口外一天 + 窗口内空内容一天
+        write_diary(&deps.diary_dir, "2026-12-06", "今天写了周报。");
+        write_diary(&deps.diary_dir, "2026-12-01", "窗口外的日记不应出现。");
+        write_diary(&deps.diary_dir, "2026-12-07", "");
+
+        // 待办：窗口内完成 / 窗口外完成 / 旧数据 done 无完成时间 / 未完成
+        let (ms_start, _ms_end) = local_window_ms_bounds("2026-12-06", "2026-12-06").unwrap();
+        write_todos_fixture(
+            &deps.todos_dir,
+            &[
+                todo_fixture(
+                    "11111111-2222-4333-8444-555555555555",
+                    "整理书桌",
+                    true,
+                    "important-urgent",
+                    Some((ms_start + 1000) as u64),
+                ),
+                todo_fixture(
+                    "22222222-3333-4ccc-8ddd-444444444444",
+                    "窗口外完成",
+                    true,
+                    "normal",
+                    Some((ms_start - 1000) as u64),
+                ),
+                todo_fixture(
+                    "33333333-4444-4ccc-8ddd-444444444444",
+                    "旧数据无完成时间",
+                    true,
+                    "normal",
+                    None,
+                ),
+                todo_fixture(
+                    "44444444-5555-4ccc-8ddd-444444444444",
+                    "未完成待办",
+                    false,
+                    "normal",
+                    Some((ms_start + 1000) as u64),
+                ),
+            ],
+        );
+
+        // 笔记：一条窗口内（updated_at = 窗口起点）、一条窗口外
+        let note_in = notes_service::create_note(
+            &mut deps.conn.lock().unwrap(),
+            &deps.notes_dir,
+            CreateNoteInput {
+                kind: crate::notes::model::NoteKind::Long,
+                title: "窗口内笔记".to_string(),
+                content: Some("x".to_string()),
+                tags: vec![],
+                properties: vec![],
+            },
+        )
+        .unwrap();
+        let note_out = notes_service::create_note(
+            &mut deps.conn.lock().unwrap(),
+            &deps.notes_dir,
+            CreateNoteInput {
+                kind: crate::notes::model::NoteKind::Card,
+                title: "窗口外笔记".to_string(),
+                content: Some("x".to_string()),
+                tags: vec![],
+                properties: vec![],
+            },
+        )
+        .unwrap();
+        {
+            let conn = deps.conn.lock().unwrap();
+            let (start_utc, _end) =
+                crate::jobs::model::local_window_utc_bounds("2026-12-06", "2026-12-06").unwrap();
+            conn.execute(
+                "UPDATE notes SET updated_at = ?1 WHERE id = ?2",
+                rusqlite::params![start_utc, note_in.summary.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE notes SET updated_at = '2020-01-01T00:00:00.000000Z' WHERE id = ?1",
+                rusqlite::params![note_out.summary.id],
+            )
+            .unwrap();
+        }
+
+        let context = daily_context("2026-12-06");
+        let collected = collect_period_impl(
+            &deps.diary_dir,
+            &deps.todos_dir,
+            |start, end| {
+                let conn = deps.conn.lock().unwrap();
+                notes_service::list_notes_in_window(&conn, start, end)
+            },
+            &context,
+            &PeriodSources::default(),
+        )
+        .unwrap();
+
+        // 日记：窗口内非空一天，`### 日期` 分节
+        let diary_md = collected.diary_md.clone().unwrap();
+        assert!(diary_md.contains("### 2026-12-06"), "{diary_md}");
+        assert!(diary_md.contains("今天写了周报。"));
+        assert!(!diary_md.contains("窗口外"), "{diary_md}");
+
+        // 待办：仅窗口内完成的条目（旧数据与未完成不参与）
+        let todos_md = collected.todos_md.clone().unwrap();
+        assert!(todos_md.contains("- [x] 整理书桌（重要紧急）"), "{todos_md}");
+        assert!(!todos_md.contains("窗口外完成"));
+        assert!(!todos_md.contains("旧数据无完成时间"));
+        assert!(!todos_md.contains("未完成待办"));
+
+        // 笔记：仅窗口内 updated_at
+        let notes_md = collected.notes_md.clone().unwrap();
+        assert!(notes_md.contains("《窗口内笔记》"), "{notes_md}");
+        assert!(!notes_md.contains("窗口外笔记"));
+
+        // 组装 Markdown（design §5.3 三节形态）
+        let markdown = assemble_period_markdown(&context, &collected).unwrap();
+        assert!(markdown.starts_with("# 时段内容（2026-12-06）"));
+        assert!(markdown.contains("## 日记"));
+        assert!(markdown.contains("## 已完成待办"));
+        assert!(markdown.contains("## 笔记动态"));
+
+        // 来源开关：全部关闭 → 收集结果全空 → 组装报错
+        let none = collect_period_impl(
+            &deps.diary_dir,
+            &deps.todos_dir,
+            |_, _| Ok(Vec::new()),
+            &context,
+            &PeriodSources {
+                diary: false,
+                todos: false,
+                notes: false,
+            },
+        )
+        .unwrap();
+        assert!(none.all_empty());
+        assert_eq!(
+            assemble_period_markdown(&context, &none).unwrap_err(),
+            "时段内无任何可归纳内容"
+        );
+
+        // 有数据来源全空（空库）同样报错
+        let empty_dir = tempfile::tempdir().unwrap();
+        let empty_deps = TestDeps::new(&empty_dir);
+        let empty = collect_period_impl(
+            &empty_deps.diary_dir,
+            &empty_deps.todos_dir,
+            |_, _| Ok(Vec::new()),
+            &context,
+            &PeriodSources::default(),
+        )
+        .unwrap();
+        assert!(empty.all_empty());
+    }
+
+    #[test]
+    fn assemble_period_marks_empty_sources_and_multi_day_range() {
+        let context = PeriodContext {
+            window_start_date: "2026-12-01".to_string(),
+            window_end_date: "2026-12-07".to_string(),
+            diary_target_date: None,
+            report_title: None,
+            sources: PeriodSources::default(),
+            catch_up: false,
+        };
+        let collected = CollectedPeriod {
+            diary_md: Some("### 2026-12-03\n\n内容".to_string()),
+            todos_md: None,
+            notes_md: Some("- 《笔记》（2026-12-05 10:00）".to_string()),
+        };
+        let markdown = assemble_period_markdown(&context, &collected).unwrap();
+        assert!(markdown.contains("# 时段内容（2026-12-01 ~ 2026-12-07）"));
+        assert!(markdown.contains("### 2026-12-03"));
+        assert!(markdown.contains("（本时段无记录）"), "无内容的来源注明");
+        assert_eq!(markdown.matches("（本时段无记录）").count(), 1);
+    }
+
+    #[test]
+    fn collect_period_step_requires_period_context_on_normal_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = TestDeps::new(&dir);
+        let mut job = FileJob::new("普通.pdf".to_string(), dir.path().join("普通.pdf"));
+        let err = CollectPeriodStep
+            .run(
+                &PipelineStep::CollectPeriod {
+                    sources: Default::default(),
+                },
+                &deps as &dyn StepDeps,
+                &mut job,
+            )
+            .unwrap_err();
+        assert!(err.contains("时段上下文"), "{err}");
+
+        // write-diary 同理缺上下文 / 缺填充内容
+        let mut job = FileJob::new("普通.pdf".to_string(), dir.path().join("普通.pdf"));
+        let err = WriteDiaryStep
+            .run(
+                &PipelineStep::WriteDiary {
+                    heading: "AI 归纳".to_string(),
+                },
+                &deps as &dyn StepDeps,
+                &mut job,
+            )
+            .unwrap_err();
+        assert!(err.contains("AI 模板解析"), "{err}");
+        job.filled_content = Some("内容".to_string());
+        let err = WriteDiaryStep
+            .run(
+                &PipelineStep::WriteDiary {
+                    heading: "AI 归纳".to_string(),
+                },
+                &deps as &dyn StepDeps,
+                &mut job,
+            )
+            .unwrap_err();
+        assert!(err.contains("目标日记日期"), "{err}");
+    }
+
+    #[test]
+    fn synthetic_job_runs_collect_period_ai_write_diary_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = Arc::new(TestDeps::new(&dir));
+
+        // fixture：窗口内日记 + 窗口内完成待办（笔记来源留空 → 该节注明「无记录」）
+        write_diary(&deps.diary_dir, "2026-12-06", "上午完成了日报功能。");
+        let (ms_start, _ms_end) = local_window_ms_bounds("2026-12-06", "2026-12-06").unwrap();
+        write_todos_fixture(
+            &deps.todos_dir,
+            &[todo_fixture(
+                "11111111-2222-4333-8444-555555555555",
+                "归纳昨日记",
+                true,
+                "normal",
+                Some((ms_start + 1000) as u64),
+            )],
+        );
+
+        // 模板 + 假 LLM
+        std::fs::create_dir_all(&deps.templates_dir).unwrap();
+        templates_store::upsert_template(
+            &deps.templates_dir,
+            &crate::templates::store::TemplateUpsertInput {
+                file_name: None,
+                name: "日报归纳".to_string(),
+                kind: NoteKind::Long,
+                tags: vec![],
+                content: "## 今日要点\n".to_string(),
+            },
+        )
+        .unwrap();
+        let llm = FakeLlm::ok("## 今日要点\n\n- 完成日报功能\n- 归纳昨日记");
+        let registry = ExecutorRegistry::with_llm(llm.clone());
+
+        let steps = vec![
+            PipelineStep::CollectPeriod {
+                sources: Default::default(),
+            },
+            PipelineStep::AiTemplate {
+                template_file_name: "日报归纳.md".to_string(),
+                extra_instruction: None,
+            },
+            PipelineStep::WriteDiary {
+                heading: "AI 归纳".to_string(),
+            },
+        ];
+        let sink = CollectingSink::new();
+        let abort = Arc::new(AtomicBool::new(false));
+        let outcome = run_pipeline(
+            deps.clone() as Arc<dyn StepDeps>,
+            Arc::new(registry),
+            PipelineRunSpec {
+                run_id: "run-period".to_string(),
+                pipeline: def(steps),
+                file_paths: vec![], // file_paths 保持为空（合成作业注入）
+                job_context: None,
+                period_context: Some(daily_context("2026-12-06")),
+                source: "scheduled",
+                schedule_id: Some("sched-1".to_string()),
+            },
+            Arc::clone(&abort),
+            Arc::clone(&sink) as Arc<dyn ProgressSink>,
+        );
+
+        assert_eq!(outcome.status, "done");
+        assert_eq!((outcome.ok_files, outcome.total_files), (1, 1), "合成作业计入 total_files");
+
+        // prompt 收到时段 Markdown（含日记原文与待办）
+        let prompts = llm.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].contains("# 时段内容（2026-12-06）"), "{}", prompts[0]);
+        assert!(prompts[0].contains("上午完成了日报功能。"));
+        assert!(prompts[0].contains("- [x] 归纳昨日记（普通）"));
+        assert!(prompts[0].contains("## 笔记动态"));
+        drop(prompts);
+
+        // write-diary 落盘：日记新增「## AI 归纳」小节，原文保留
+        let entry = diary::store::get_entry(
+            &deps.diary_dir,
+            diary::store::parse_entry_date("2026-12-06").unwrap(),
+        )
+        .unwrap();
+        let ai_pos = entry.content.find("## AI 归纳").expect("应有 AI 归纳小节");
+        let orig_pos = entry.content.find("上午完成了日报功能。").expect("原文保留");
+        assert!(orig_pos < ai_pos, "追加小节不破坏原文: {}", entry.content);
+        assert!(entry.content.contains("完成日报功能"));
+
+        // 运行记录：source/schedule_id 落库（迁移 v16 两列）
+        let conn = deps.conn.lock().unwrap();
+        let (source, schedule_id): (String, Option<String>) = conn
+            .query_row(
+                "SELECT source, schedule_id FROM pipeline_runs WHERE id = 'run-period'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((source.as_str(), schedule_id.as_deref()), ("scheduled", Some("sched-1")));
+    }
+
+    #[test]
+    fn synthetic_report_title_flows_into_create_note_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = Arc::new(TestDeps::new(&dir));
+
+        // 窗口内日记（保证收集非空）
+        write_diary(&deps.diary_dir, "2026-12-06", "本周读了两篇论文。");
+
+        std::fs::create_dir_all(&deps.templates_dir).unwrap();
+        templates_store::upsert_template(
+            &deps.templates_dir,
+            &crate::templates::store::TemplateUpsertInput {
+                file_name: None,
+                name: "周报归纳".to_string(),
+                kind: NoteKind::Long,
+                tags: vec!["周报".to_string()],
+                content: "## 本周要点\n".to_string(),
+            },
+        )
+        .unwrap();
+        let llm = FakeLlm::ok("## 本周要点\n\n- 读完两篇论文");
+        let registry = ExecutorRegistry::with_llm(llm);
+
+        let context = PeriodContext {
+            window_start_date: "2026-11-30".to_string(),
+            window_end_date: "2026-12-06".to_string(),
+            diary_target_date: None, // weekly：周报走 create-note
+            report_title: Some("周报 2026-W49".to_string()),
+            sources: PeriodSources {
+                diary: true,
+                todos: false,
+                notes: false,
+            },
+            catch_up: false,
+        };
+        let steps = vec![
+            PipelineStep::CollectPeriod {
+                sources: PeriodSources {
+                    diary: true,
+                    todos: false,
+                    notes: false,
+                },
+            },
+            PipelineStep::AiTemplate {
+                template_file_name: "周报归纳.md".to_string(),
+                extra_instruction: None,
+            },
+            PipelineStep::CreateNote {
+                kind: NoteKind::Long,
+                tags: vec!["周报".to_string()],
+            },
+        ];
+        let sink = CollectingSink::new();
+        let outcome = run_pipeline(
+            deps.clone() as Arc<dyn StepDeps>,
+            Arc::new(registry),
+            PipelineRunSpec {
+                run_id: "run-weekly".to_string(),
+                pipeline: def(steps),
+                file_paths: vec![],
+                job_context: None,
+                period_context: Some(context),
+                source: "scheduled",
+                schedule_id: None,
+            },
+            Arc::new(AtomicBool::new(false)),
+            Arc::clone(&sink) as Arc<dyn ProgressSink>,
+        );
+
+        assert_eq!(outcome.status, "done", "周报链应成功");
+        // 合成作业文件名 = report_title + .md → create-note 标题去扩展名
+        let conn = deps.conn.lock().unwrap();
+        let (title, kind): (String, String) = conn
+            .query_row(
+                "SELECT title, kind FROM notes WHERE title LIKE '周报 %'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((title.as_str(), kind.as_str()), ("周报 2026-W49", "long"));
+    }
+
+    #[test]
+    fn collect_period_all_sources_empty_fails_job_and_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = Arc::new(TestDeps::new(&dir));
+        // 空 fixture（不写任何日记/待办/笔记）
+
+        let llm = FakeLlm::ok("不应被调用");
+        let registry = ExecutorRegistry::with_llm(llm);
+        let steps = vec![PipelineStep::CollectPeriod {
+            sources: Default::default(),
+        }];
+        let sink = CollectingSink::new();
+        let outcome = run_pipeline(
+            deps.clone() as Arc<dyn StepDeps>,
+            Arc::new(registry),
+            PipelineRunSpec {
+                run_id: "run-empty".to_string(),
+                pipeline: def(steps),
+                file_paths: vec![],
+                job_context: None,
+                period_context: Some(daily_context("2026-12-06")),
+                source: "scheduled",
+                schedule_id: None,
+            },
+            Arc::new(AtomicBool::new(false)),
+            Arc::clone(&sink) as Arc<dyn ProgressSink>,
+        );
+
+        // 全部来源为空 → 合成作业失败 → 运行 failed
+        assert_eq!(outcome.status, "failed");
+        assert_eq!(outcome.ok_files, 0);
+        let conn = deps.conn.lock().unwrap();
+        let summary_json: String = conn
+            .query_row(
+                "SELECT summary_json FROM pipeline_runs WHERE id = 'run-empty'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(summary_json.contains("时段内无任何可归纳内容"), "{summary_json}");
+        // 失败消息带步骤标签
+        let failed_event = sink
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| e.state == "failed")
+            .cloned()
+            .expect("应有 failed 事件");
+        assert_eq!(failed_event.file_name, "时段内容.md");
+        assert!(failed_event.message.contains("收集时段内容"), "{failed_event:?}");
     }
 }

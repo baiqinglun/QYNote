@@ -792,12 +792,18 @@ export type AiStreamEvent =
  * - pdf-extract 提取 PDF 文本层
  * - ai-template 以模板结构调 LLM 填充（必选模板，附加指令可选）
  * - create-note 生成笔记（kind 必填；tags 缺省继承模板 frontmatter 标签）
+ * - collect-period 收集时间窗内容作为文本输入（sources 缺省全部来源开启；
+ *   仅可作为第一步；时间窗由定时触发注入或运行对话框手选）
+ * - write-diary 把上游 AI 产出写入目标日记的固定小节（heading 缺省「AI 归纳」；
+ *   前置链中必须有 ai-template）
  */
 export type PipelineStep =
   | { type: "save-resource"; category?: string }
   | { type: "pdf-extract" }
   | { type: "ai-template"; templateFileName: string; extraInstruction?: string }
-  | { type: "create-note"; kind: NoteKind; tags?: string[] };
+  | { type: "create-note"; kind: NoteKind; tags?: string[] }
+  | { type: "collect-period"; sources?: PeriodSources }
+  | { type: "write-diary"; heading?: string };
 
 /** 管道定义（PipelineDef，pipelines_list 等返回，updatedAt 倒序） */
 export interface PipelineDef {
@@ -859,6 +865,94 @@ export interface PipelineProgressEvent {
 /** pipeline_run 返回 */
 export interface PipelineRunHandle {
   runId: string;
+}
+
+// ---------------------------------------------------------------------------
+// 管道定时任务（jobs 域：调度持久化 + 后台触发引擎，camelCase 契约见任务 design.md §2/§7/§8）
+// ---------------------------------------------------------------------------
+
+/** collect-period / 手动时间窗的内容来源开关（PeriodSources） */
+export interface PeriodSources {
+  diary: boolean;
+  todos: boolean;
+  notes: boolean;
+}
+
+/** 触发规则（trigger_kind）：每日 / 每周 */
+export type TriggerKind = "daily" | "weekly";
+
+/** 触发处置结果（outcome）：正常触发 / 补跑 / 跳过 / 失败 */
+export type TriggerOutcome = "fired" | "catch_up" | "skipped" | "failed";
+
+/** 定时调度配置（TriggerSchedule，schedules_list 等返回） */
+export interface TriggerSchedule {
+  id: string;
+  pipelineId: string;
+  name: string;
+  triggerKind: TriggerKind;
+  /** 本地时区 "HH:MM" */
+  timeOfDay: string;
+  /** 仅 weekly：0=周一 … 6=周日；daily 恒为 null */
+  weekday: number | null;
+  /** 仅 daily 语义：目标日 = 触发日 + dayOffset（默认 -1 = 归纳上一日） */
+  dayOffset: number;
+  catchUp: boolean;
+  enabled: boolean;
+  /** 最后一次已处置（触发或跳过）的槽位 "YYYY-MM-DDTHH:MM"（本地） */
+  lastSlot: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** schedule_save 入参（嵌套 `{ input }` 传给后端；id 缺省 = 新建；可选字段缺省走后端默认值） */
+export interface SaveScheduleInput {
+  id?: string;
+  pipelineId: string;
+  name: string;
+  triggerKind: TriggerKind;
+  timeOfDay: string;
+  weekday: number | null;
+  dayOffset?: number;
+  catchUp?: boolean;
+  enabled?: boolean;
+}
+
+/** 定时触发记录（TriggerRunRecord，trigger_runs_list 返回，创建时间倒序） */
+export interface TriggerRunRecord {
+  id: string;
+  scheduleId: string;
+  scheduleName: string;
+  pipelineId: string;
+  /** 计划槽位 "YYYY-MM-DDTHH:MM"（本地） */
+  plannedSlot: string;
+  outcome: TriggerOutcome;
+  /** 跳过/失败原因；fired 时为空串 */
+  detail: string;
+  /** outcome ∈ fired/catch_up 且成功启动时关联 pipeline_runs.id（后端 skip_serializing_if 缺省省略） */
+  runId?: string | null;
+  createdAt: string;
+}
+
+/** `scheduler://event` 事件负载（jobs::engine 推送，任何处置路径都会发） */
+export interface SchedulerEventPayload {
+  scheduleId: string;
+  scheduleName: string;
+  pipelineId: string;
+  plannedSlot: string;
+  outcome: TriggerOutcome;
+  detail: string;
+  /** 成功启动管道运行时携带 */
+  runId?: string;
+  /** outcome === "catch_up" 时为 true */
+  catchUp: boolean;
+}
+
+/** 手动运行的时间窗（pipeline_run 可选 period 参数；后端据此组 PeriodContext） */
+export interface RunPeriodInput {
+  /** "YYYY-MM-DD" 本地自然日，含头含尾 */
+  windowStartDate: string;
+  windowEndDate: string;
+  sources: PeriodSources;
 }
 
 // ---------------------------------------------------------------------------

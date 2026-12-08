@@ -23,6 +23,7 @@ use crate::notes::service as notes_service;
 use crate::pipeline::executor::{
     self, AppProgressSink, AppStepDeps, JobSeedContext, PipelineRunSpec, PipelineRunningGuard,
 };
+use crate::pipeline::model::RUN_SOURCE_ZOTERO;
 use crate::pipeline::store as pipeline_store;
 use crate::resources::model::ResourceCategory;
 use crate::resources::service as resources_service;
@@ -482,6 +483,7 @@ fn maybe_spawn_auto_pipeline(
         run_id: run_id.clone(),
         pipeline,
         file_paths: vec![PathBuf::from(pdf_path)],
+        // Zotero 运行记录标注来源（迁移 v16 pipeline_runs.source）
         job_context: Some(JobSeedContext {
             target_note_id: Some(result.note_id.clone()),
             existing_resource_id: result.resource_id.clone(),
@@ -502,6 +504,9 @@ fn maybe_spawn_auto_pipeline(
             // R4 占位正文（与导入生成的元数据笔记同构）：create-note 与 AI 内容以分隔线共存
             metadata_note_md: Some(build_metadata_note(payload, resource_name.as_deref())),
         }),
+        period_context: None,
+        source: RUN_SOURCE_ZOTERO,
+        schedule_id: None,
     };
     let completed_note_id = result.note_id.clone();
     let app_for_thread = app.clone();

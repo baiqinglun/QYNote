@@ -32,7 +32,9 @@ import {
   useTemplates,
   usePipelines,
   usePipelineRunner,
+  useSchedulerListener,
   useTheme,
+  useExitSave,
   useZoteroImportListener,
 } from "./hooks";
 import {
@@ -65,6 +67,7 @@ const DiaryView = lazy(() => import("./components/diary/DiaryView").then((module
 const FlowchartView = lazy(() => import("./components/FlowchartView").then((module) => ({ default: module.FlowchartView })));
 const NoteEditorContainer = lazy(() => import("./components/NoteEditor").then((module) => ({ default: module.NoteEditorContainer })));
 const PipelinesView = lazy(() => import("./components/pipeline/PipelinesView").then((module) => ({ default: module.PipelinesView })));
+const ReviewView = lazy(() => import("./components/review/ReviewView").then((module) => ({ default: module.ReviewView })));
 const ResourceLibraryView = lazy(() => import("./components/ResourceLibraryView").then((module) => ({ default: module.ResourceLibraryView })));
 const SettingsDialog = lazy(() => import("./components/SettingsDialog").then((module) => ({ default: module.SettingsDialog })));
 const SketchView = lazy(() => import("./components/SketchView").then((module) => ({ default: module.SketchView })));
@@ -276,8 +279,10 @@ function App(): JSX.Element {
     [],
   );
   useZoteroImportListener(editorDirty ? selectedId : null, showNotice);
-  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
-  const [savingBeforeSwitch, setSavingBeforeSwitch] = useState(false);
+  // 定时调度处置结果（scheduler://event）→ 右下角提示 + 失效触发记录/产出缓存
+  useSchedulerListener(showNotice);
+  // 应用级退出保存：窗口关闭请求先执行全部编辑域 flush，再放行关闭
+  useExitSave();
   const [showSettings, setShowSettings] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("appearance");
   const [importDialog, setImportDialog] = useState<{
@@ -321,7 +326,6 @@ function App(): JSX.Element {
   const flowchartDeleteHandleRef = useRef<((file: string) => Promise<boolean>) | null>(null);
   const flowchartFlushHandleRef = useRef<(() => Promise<void>) | null>(null);
   const sketchFlushHandleRef = useRef<(() => Promise<void>) | null>(null);
-  const navigationSavingRef = useRef(false);
 
   const allNotes: NoteSummary[] = useMemo(
     () => notesQuery.data ?? [],
@@ -751,20 +755,8 @@ function App(): JSX.Element {
       ) {
         return;
       }
-      if (editorDirty) {
-        setPendingAction(action);
-        return;
-      }
-      const flush = activeSection === "flowcharts" ? flowchartFlushHandleRef.current
-        : activeSection === "sketches" ? sketchFlushHandleRef.current : null;
-      if (flush) {
-        if (navigationSavingRef.current) return;
-        navigationSavingRef.current = true;
-        void flush().then(() => executeAction(action)).catch(() => {
-          showNotice("保存失败，请检查后重试");
-        }).finally(() => { navigationSavingRef.current = false; });
-        return;
-      }
+      // 导航不再拦截保存：切换 tab / 关闭卡片直接执行，
+      // 挂起改动由各编辑域的卸载 flush（useAutoSave / 各视图 hook）静默写盘。
       executeAction(action);
     },
     [
@@ -777,42 +769,9 @@ function App(): JSX.Element {
       openedSketchFile,
       selectedResourceId,
       activeTabKey,
-      editorDirty,
       executeAction,
-      showNotice,
     ],
   );
-
-  const handleSaveAndContinue = async () => {
-    if (!pendingAction) {
-      return;
-    }
-    const targetAction = pendingAction;
-    const saver = saveHandleRef.current;
-    if (!saver) {
-      setPendingAction(null);
-      executeAction(targetAction);
-      return;
-    }
-    setSavingBeforeSwitch(true);
-    const ok = await saver();
-    setSavingBeforeSwitch(false);
-    setPendingAction(null);
-    if (ok) {
-      setEditorDirty(false);
-      executeAction(targetAction);
-    }
-  };
-
-  const handleDiscardAndContinue = () => {
-    if (!pendingAction) {
-      return;
-    }
-    const targetAction = pendingAction;
-    setPendingAction(null);
-    setEditorDirty(false);
-    executeAction(targetAction);
-  };
 
   const clearGridSnapshot = useCallback(() => {
     setGridSnapshot(null);
@@ -839,7 +798,7 @@ function App(): JSX.Element {
     [openedCanvasId, canvasesStore.canvases],
   );
 
-  /** 点画布项：切到画布区并打开指定画布（经 requestAction 保留未保存笔记保护） */
+  /** 点画布项：切到画布区并打开指定画布（挂起改动由卸载 flush 静默保存） */
   const handleSelectCanvas = useCallback(
     (id: string) => {
       requestAction({ type: "openCanvas", id });
@@ -1283,6 +1242,7 @@ function App(): JSX.Element {
                   setPipelineDialogOpen(true);
                 }}
                 onDeleted={(id) => setSelectedPipelineId((selected) => selected === id ? null : selected)}
+                onNotice={showNotice}
               />
             ) : activeSection === "templates" ? (
               <TemplatesView
@@ -1364,6 +1324,15 @@ function App(): JSX.Element {
             ) : activeSection === "todos" ? (
               /* 待办视图：四象限分组列表（今天 → 未来 → 已完成 → 无日期） */
               <TodoView isFocusMode={isFocusMode} onToggleFocusMode={toggleNavigation} />
+            ) : activeSection === "review" ? (
+              /* 回顾视图：按创建时间范围与标签翻看旧卡片；
+                 点击卡片经 requestAction({ type: "select" }) 打开笔记编辑（镜像 diary→notes 链路），
+                 返回经 workspace tab / 编辑器返回回到本视图，筛选条件持久化在 localStorage */
+              <ReviewView
+                isFocusMode={isFocusMode}
+                onToggleFocusMode={toggleNavigation}
+                onOpenNote={(id) => requestAction({ type: "select", id })}
+              />
             ) : selectedId === null ? (
               <NoteGridView
                 notesById={notesById}
@@ -1499,31 +1468,6 @@ function App(): JSX.Element {
         )}
       </div>
 
-      <ConfirmDialog
-        isOpen={pendingAction !== null}
-        title="当前笔记有未保存更改"
-        description="离开当前笔记前，是否先将修改保存到本地库？"
-        isLoading={savingBeforeSwitch}
-        onClose={() => setPendingAction(null)}
-        actions={[
-          {
-            label: "取消",
-            variant: "ghost",
-            onClick: () => setPendingAction(null),
-          },
-          {
-            label: "放弃更改",
-            variant: "secondary",
-            onClick: handleDiscardAndContinue,
-          },
-          {
-            label: "保存并继续",
-            variant: "primary",
-            onClick: () => void handleSaveAndContinue(),
-          },
-        ]}
-      />
-
       {/* 截图入库完成弹层：插入动作经 editorInsert 信号下发到 NoteEditor */}
       <CaptureResultDialog
         result={captureResult}
@@ -1632,7 +1576,7 @@ function App(): JSX.Element {
         onGoGrid={() => requestAction({ type: "close" })}
       />
 
-      {/* 模板选择：创建成功后走既有选中链路（保留未保存保护）；预览内链先关弹层再跳转 */}
+      {/* 模板选择：创建成功后走既有选中链路（导航直接执行，改动由卸载 flush 静默保存）；预览内链先关弹层再跳转 */}
       <TemplatePickerDialog
         isOpen={templatePicker.open}
         notesById={notesById}

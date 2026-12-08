@@ -21,10 +21,24 @@ import type {
   PipelineRunStatus,
   PipelineSaveInput,
   PipelineStepState,
+  RunPeriodInput,
+  SaveScheduleInput,
+  SchedulerEventPayload,
+  TriggerRunRecord,
+  TriggerSchedule,
 } from "../lib/types";
 
 export const PIPELINES_QUERY_KEY = ["pipelines"] as const;
 export const PIPELINE_RUNS_QUERY_KEY = ["pipeline-runs"] as const;
+export const SCHEDULES_QUERY_KEY = ["schedules"] as const;
+export const TRIGGER_RUNS_QUERY_KEY = ["trigger-runs"] as const;
+
+/**
+ * 手动时间窗运行时合成文件条目的显示名（与后端 PeriodContext 缺省标题一致：
+ * report_title 为空时合成 job 的 fileName = "时段内容" + ".md"，design.md §5.1/§9.4）。
+ * 运行进度按 fileName 匹配事件，入口先放入此占位才能看到逐步骤实时状态。
+ */
+export const PERIOD_SYNTHETIC_FILE_NAME = "时段内容.md";
 
 /** 运行结束判定的兜底轮询间隔（后端无显式 done 事件，靠事件流推断 + 此轮询纠偏） */
 const RUN_POLL_MS = 3000;
@@ -70,6 +84,50 @@ export function usePipelineRuns(enabled = true): UseQueryResult<PipelineRunRecor
     queryKey: PIPELINE_RUNS_QUERY_KEY,
     queryFn: () => api.pipelineRunsList(),
     enabled,
+  });
+}
+
+/** 全部定时调度（schedules_list）。PipelinesView 徽标与 ScheduleDialog 共用。 */
+export function useSchedules(enabled = true): UseQueryResult<TriggerSchedule[], Error> {
+  return useQuery({
+    queryKey: SCHEDULES_QUERY_KEY,
+    queryFn: () => api.schedulesList(),
+    enabled,
+  });
+}
+
+/** 定时触发记录（trigger_runs_list，创建时间倒序，默认 50 条）。scheduleId 缺省 = 全部。 */
+export function useTriggerRuns(
+  scheduleId: string | null,
+  enabled = true,
+  limit = 50,
+): UseQueryResult<TriggerRunRecord[], Error> {
+  return useQuery({
+    queryKey: [...TRIGGER_RUNS_QUERY_KEY, scheduleId, limit],
+    queryFn: () => api.triggerRunsList(scheduleId, limit),
+    enabled,
+  });
+}
+
+/** 新建 / 更新调度；成功后刷新调度列表。 */
+export function useSaveSchedule(): UseMutationResult<TriggerSchedule, Error, SaveScheduleInput> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: SaveScheduleInput) => api.scheduleSave(input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: SCHEDULES_QUERY_KEY });
+    },
+  });
+}
+
+/** 删除调度（触发历史保留）；成功后刷新调度列表。 */
+export function useDeleteSchedule(): UseMutationResult<{ deleted: boolean }, Error, string> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.scheduleDelete(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: SCHEDULES_QUERY_KEY });
+    },
   });
 }
 
@@ -127,7 +185,11 @@ export function usePipelineRunner(): {
   run: ActivePipelineRun | null;
   /** pipeline_run 启动即失败（未配置 AI / 已有运行 / 非法管道）的可读错误 */
   startError: string | null;
-  start: (pipeline: Pick<PipelineDef, "id" | "name">, filePaths: string[]) => Promise<void>;
+  start: (
+    pipeline: Pick<PipelineDef, "id" | "name">,
+    filePaths: string[],
+    period?: RunPeriodInput | null,
+  ) => Promise<void>;
   abort: () => Promise<void>;
   retryFailed: () => void;
 } {
@@ -320,7 +382,11 @@ export function usePipelineRunner(): {
   }, [runActive, applyRecord]);
 
   const start = useCallback(
-    async (pipeline: Pick<PipelineDef, "id" | "name">, filePaths: string[]) => {
+    async (
+      pipeline: Pick<PipelineDef, "id" | "name">,
+      filePaths: string[],
+      period?: RunPeriodInput | null,
+    ) => {
       const active = runRef.current;
       if (active && !active.finished) {
         // 前端侧互斥兜底（后端同样全局互斥）
@@ -336,6 +402,19 @@ export function usePipelineRunner(): {
         message: null,
         noteIds: [],
       }));
+      if (period) {
+        // 时间窗运行：后端在队列头部插入合成 job（fileName 见 PERIOD_SYNTHETIC_FILE_NAME），
+        // 前端放同名占位条目承接事件进度；空文件列表会让终态判定在首个事件即误判完成
+        files.push({
+          path: "",
+          fileName: PERIOD_SYNTHETIC_FILE_NAME,
+          state: "queued",
+          stepIndex: -1,
+          stepType: null,
+          message: null,
+          noteIds: [],
+        });
+      }
       const initial: ActivePipelineRun = {
         runId: null,
         pipelineId: pipeline.id,
@@ -349,7 +428,7 @@ export function usePipelineRunner(): {
       runRef.current = initial;
       setRun(initial);
       try {
-        const { runId } = await api.pipelineRun(pipeline.id, filePaths);
+        const { runId } = await api.pipelineRun(pipeline.id, filePaths, period ?? null);
         // 事件可能先行 adopt 了 runId（对象身份判断），此时不要覆盖
         if (runRef.current === initial) {
           const adopted: ActivePipelineRun = { ...initial, runId };
@@ -389,8 +468,9 @@ export function usePipelineRunner(): {
     if (!current) {
       return;
     }
+    // 时间窗合成的占位条目（path 为空）没有独立输入可重试，跳过
     const failedPaths = current.files
-      .filter((file) => file.state === "failed")
+      .filter((file) => file.state === "failed" && file.path !== "")
       .map((file) => file.path);
     if (failedPaths.length === 0) {
       return;
@@ -399,4 +479,59 @@ export function usePipelineRunner(): {
   }, [start]);
 
   return { run, startError, start, abort, retryFailed };
+}
+
+/**
+ * 监听后端 `scheduler://event`（定时调度处置结果，design.md §8 事件契约）：
+ * - fired / catch_up → 成功语义提示；skipped / failed → 提示原因；
+ * - 失效触发记录与产出缓存（定时运行不进 usePipelineRunner 的实时视图，
+ *   runId 过滤保持不变——进度以历史记录为准）。
+ * 订阅模式与 useZoteroImportListener 相同：onNotice 经 ref 转发避免重复订阅。
+ */
+export function useSchedulerListener(onNotice?: (text: string) => void): void {
+  const noticeRef = useRef(onNotice);
+  noticeRef.current = onNotice;
+  const queryClient = useQueryClient();
+
+  useEffect(() => {
+    let unlisten: UnlistenFn | null = null;
+    let disposed = false;
+
+    void listen<SchedulerEventPayload>("scheduler://event", ({ payload }) => {
+      if (disposed) return;
+      if (payload.outcome === "fired") {
+        noticeRef.current?.(`定时任务「${payload.scheduleName}」已触发${payload.detail !== "" ? `：${payload.detail}` : ""}`);
+      } else if (payload.outcome === "catch_up") {
+        noticeRef.current?.(`定时任务「${payload.scheduleName}」已补跑错过的一次触发`);
+      } else if (payload.outcome === "skipped") {
+        noticeRef.current?.(`定时任务「${payload.scheduleName}」已跳过：${payload.detail || "无需执行"}`);
+      } else {
+        noticeRef.current?.(`定时任务「${payload.scheduleName}」失败：${payload.detail || "未知原因"}`);
+      }
+      // 触发记录 / 运行历史 / 产出（笔记、日记、标签、资料）缓存全部失效；
+      // 日记归纳入写日记文件，一并失效
+      for (const key of [
+        "trigger-runs",
+        "pipeline-runs",
+        "notes",
+        "note-cards",
+        "tags",
+        "resources",
+        "diary",
+      ]) {
+        void queryClient.invalidateQueries({ queryKey: [key] });
+      }
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [queryClient]);
 }

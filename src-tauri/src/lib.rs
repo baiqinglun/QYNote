@@ -137,6 +137,9 @@ pub fn run() {
             }
             // 定时自动同步（读取配置周期检查；应用启动不自动跑，等首个定时周期）
             sync::engine::spawn_auto_sync(app.handle().clone());
+            // 管道定时调度（任务 12-07）：30s 轮询到期调度并自动运行管道
+            //（无头运行，不依赖前端窗口；错过触发走补跑策略）
+            jobs::engine::spawn_scheduler(app.handle().clone());
 
             // 资料库本地流式预览服务（支持任意大小 PDF Range 预览与超大图片加载；启动失败不阻断应用）
             let preview_server = ResourcePreviewServerState::new();
@@ -203,6 +206,10 @@ pub fn run() {
             commands::pipeline::pipeline_run,
             commands::pipeline::pipeline_abort,
             commands::pipeline::pipeline_runs_list,
+            commands::schedule::schedules_list,
+            commands::schedule::schedule_save,
+            commands::schedule::schedule_delete,
+            commands::schedule::trigger_runs_list,
             commands::canvas::canvas_get,
             commands::canvas::canvas_create_item,
             commands::canvas::canvas_upsert_items,

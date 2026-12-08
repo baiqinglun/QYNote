@@ -18,11 +18,15 @@ use super::model::{PipelineDef, PipelineRunRecord, PipelineStep, RunSummaryItem}
 // 步骤校验（纯函数，D3）
 // ---------------------------------------------------------------------------
 
-/// 保存前校验步骤序列（design.md §3.3）：
+/// 保存前校验步骤序列（design.md §3.3 + 任务 12-07 §5.2）：
 /// - 管道不能为空；
 /// - `ai-template` 必须带 templateFileName；
 /// - `create-note` 的前置步骤链中必须存在 `pdf-extract` 或 `ai-template`
-///   （否则无内容来源）；错误消息带步骤序号，供 Builder 直接提示。
+///   （否则无内容来源）；错误消息带步骤序号，供 Builder 直接提示；
+/// - `collect-period` 必须为第一步（时段上下文是它唯一输入，且合成作业
+///   只插在文件队列头部）；
+/// - `write-diary` 前必须存在 `ai-template`（写入内容来自模板填充产物；
+///   「需要日记语义」仅为提示级约定，不在此强制）。
 pub fn validate_steps(steps: &[PipelineStep]) -> Result<(), String> {
     if steps.is_empty() {
         return Err("管道至少包含一个步骤".to_string());
@@ -44,6 +48,23 @@ pub fn validate_steps(steps: &[PipelineStep]) -> Result<(), String> {
                 if !has_source {
                     return Err(format!(
                         "第 {ordinal} 步（生成笔记）之前必须有「PDF 解析」或「AI 模板解析」步骤提供内容"
+                    ));
+                }
+            }
+            PipelineStep::CollectPeriod { .. } => {
+                if idx != 0 {
+                    return Err(format!(
+                        "第 {ordinal} 步（收集时段内容）必须是管道第一步"
+                    ));
+                }
+            }
+            PipelineStep::WriteDiary { .. } => {
+                let has_ai = steps[..idx]
+                    .iter()
+                    .any(|s| matches!(s, PipelineStep::AiTemplate { .. }));
+                if !has_ai {
+                    return Err(format!(
+                        "第 {ordinal} 步（写入日记）之前必须有「AI 模板解析」步骤提供内容"
                     ));
                 }
             }
@@ -229,24 +250,30 @@ pub fn delete_pipeline(conn: &mut Connection, id: &str) -> AppResult<bool> {
 // 运行历史
 // ---------------------------------------------------------------------------
 
-/// 开始一次运行：插入 `running` 行。
+/// 开始一次运行：插入 `running` 行（`source` 区分 manual/zotero/scheduled，
+/// `schedule_id` 仅定时触发时给出——迁移 v16 两列）。
 pub fn insert_run(
     conn: &Connection,
     run_id: &str,
     pipeline_id: Option<&str>,
     pipeline_name: &str,
     total_files: usize,
+    source: &str,
+    schedule_id: Option<&str>,
 ) -> AppResult<()> {
     conn.execute(
         "INSERT INTO pipeline_runs \
-         (id, pipeline_id, pipeline_name, status, total_files, ok_files, summary_json, created_at) \
-         VALUES (?1, ?2, ?3, 'running', ?4, 0, '[]', ?5)",
+         (id, pipeline_id, pipeline_name, status, total_files, ok_files, summary_json, \
+          created_at, source, schedule_id) \
+         VALUES (?1, ?2, ?3, 'running', ?4, 0, '[]', ?5, ?6, ?7)",
         params![
             run_id,
             pipeline_id,
             pipeline_name,
             total_files as i64,
-            now_rfc3339()
+            now_rfc3339(),
+            source,
+            schedule_id
         ],
     )?;
     Ok(())
@@ -462,6 +489,93 @@ mod tests {
         assert!(validate_steps(&steps).is_ok());
     }
 
+    // ---- 任务 12-07：collect-period / write-diary 新规则 ----
+    #[test]
+    fn validate_requires_collect_period_first() {
+        // 合法：collect-period → ai-template → write-diary（日报链）
+        let daily = vec![
+            PipelineStep::CollectPeriod {
+                sources: Default::default(),
+            },
+            PipelineStep::AiTemplate {
+                template_file_name: "日报归纳.md".to_string(),
+                extra_instruction: None,
+            },
+            PipelineStep::WriteDiary {
+                heading: "AI 归纳".to_string(),
+            },
+        ];
+        assert!(validate_steps(&daily).is_ok());
+
+        // 合法：collect-period → ai-template → create-note（周报链）
+        let weekly = vec![
+            PipelineStep::CollectPeriod {
+                sources: Default::default(),
+            },
+            PipelineStep::AiTemplate {
+                template_file_name: "周报归纳.md".to_string(),
+                extra_instruction: None,
+            },
+            PipelineStep::CreateNote {
+                kind: NoteKind::Long,
+                tags: vec!["周报".to_string()],
+            },
+        ];
+        assert!(validate_steps(&weekly).is_ok());
+
+        // 非法：collect-period 不在第一位
+        let not_first = vec![
+            PipelineStep::AiTemplate {
+                template_file_name: "日报归纳.md".to_string(),
+                extra_instruction: None,
+            },
+            PipelineStep::CollectPeriod {
+                sources: Default::default(),
+            },
+        ];
+        let err = validate_steps(&not_first).unwrap_err();
+        assert!(err.contains("收集时段内容"), "{err}");
+        assert!(err.contains('2'), "错误应带步骤序号: {err}");
+
+        // 非法：第二个 collect-period（第一位之后出现的都拒绝）
+        let duplicated = vec![
+            PipelineStep::CollectPeriod {
+                sources: Default::default(),
+            },
+            PipelineStep::CollectPeriod {
+                sources: Default::default(),
+            },
+        ];
+        assert!(validate_steps(&duplicated).is_err());
+    }
+
+    #[test]
+    fn validate_requires_ai_template_before_write_diary() {
+        // write-diary 前无 ai-template → 拒绝（含仅 pdf-extract 提供内容的组合）
+        let no_ai = vec![
+            PipelineStep::PdfExtract,
+            PipelineStep::WriteDiary {
+                heading: "AI 归纳".to_string(),
+            },
+        ];
+        let err = validate_steps(&no_ai).unwrap_err();
+        assert!(err.contains("写入日记"), "{err}");
+        assert!(err.contains("AI 模板解析"), "{err}");
+
+        // create-note 在 write-diary 之前不构成内容来源豁免（write-diary 只认 ai-template）
+        let create_only = vec![
+            PipelineStep::PdfExtract,
+            PipelineStep::CreateNote {
+                kind: NoteKind::Long,
+                tags: vec![],
+            },
+            PipelineStep::WriteDiary {
+                heading: "AI 归纳".to_string(),
+            },
+        ];
+        assert!(validate_steps(&create_only).is_err());
+    }
+
     // ---- save / list / get / delete CRUD ----
     #[test]
     fn save_dedupes_name_and_lists_by_updated_at_desc() {
@@ -551,7 +665,7 @@ mod tests {
         let mut conn = setup(dir.path());
         let saved = save_pipeline(&mut conn, &input("读书管道", default_steps())).unwrap();
 
-        insert_run(&conn, "r1", Some(&saved.id), "读书管道", 3).unwrap();
+        insert_run(&conn, "r1", Some(&saved.id), "读书管道", 3, "manual", None).unwrap();
         // 运行中可查询
         let running = list_runs(&conn, 20).unwrap();
         assert_eq!(running.len(), 1);
@@ -584,7 +698,7 @@ mod tests {
         assert!(runs[0].finished_at.is_some());
 
         // limit 生效 + created_at 倒序
-        insert_run(&conn, "r0", None, "快照名", 0).unwrap();
+        insert_run(&conn, "r0", None, "快照名", 0, "manual", None).unwrap();
         let latest = list_runs(&conn, 1).unwrap();
         assert_eq!(latest.len(), 1);
         assert_eq!(latest[0].id, "r0", "最新创建的运行在前");

@@ -298,6 +298,62 @@ pub fn delete_entry(dir: &Path, date: NaiveDate) -> AppResult<bool> {
     }
 }
 
+/// 小节合并（纯函数，write-diary 用，任务 12-07 §5.2）：`heading` 命名小节，
+/// `section_md` 为小节正文（不含 `## {heading}` 标题行，由本函数负责拼装）：
+/// - 已有行首精确匹配 `## {heading}` 的小节 → **整节替换**（标题行保留、
+///   正文换成 `section_md`；小节范围 = 该行起到下一个 `## ` 级标题行或文末，
+///   只处理首个匹配）；
+/// - 没有 → `## {heading}` 小节追加到文末（前置空行）；
+/// - 用户原文不受损（小节外的行原样保留）。
+/// `section_md` 首尾空白剥除；空白正文原样返回不改内容。
+pub fn merge_section(content: &str, heading: &str, section_md: &str) -> String {
+    let body = section_md.trim();
+    if body.is_empty() {
+        return content.to_string();
+    }
+    let heading_line = format!("## {}", heading.trim());
+    let section = format!("{heading_line}\n\n{body}");
+    let lines: Vec<&str> = content.lines().collect();
+
+    // 首个行首精确匹配（容忍行尾空白）
+    let start_idx = lines
+        .iter()
+        .position(|line| line.trim_end() == heading_line);
+
+    let Some(start_idx) = start_idx else {
+        // 追加：原文收尾剥空白 + 空行 + 小节
+        let mut out = content.trim_end().to_string();
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(&section);
+        out.push('\n');
+        return out;
+    };
+
+    // 小节终点：其后首个 `## ` 级标题行（`###` 属小节内部，不截断）
+    let end_idx = lines[start_idx + 1..]
+        .iter()
+        .position(|line| line.starts_with("## "))
+        .map(|offset| start_idx + 1 + offset)
+        .unwrap_or(lines.len());
+
+    let before = lines[..start_idx].join("\n").trim_end().to_string();
+    let after = lines[end_idx..].join("\n").trim().to_string();
+    let mut out = String::new();
+    if !before.is_empty() {
+        out.push_str(&before);
+        out.push_str("\n\n");
+    }
+    out.push_str(&section);
+    if !after.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(&after);
+    }
+    out.push('\n');
+    out
+}
+
 // ---------------------------------------------------------------------------
 // 模板 CRUD
 // ---------------------------------------------------------------------------
@@ -637,5 +693,52 @@ mod tests {
             .filter(|n| n.ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "不应残留 tmp: {leftovers:?}");
+    }
+
+    // ---- write-diary 小节合并（任务 12-07：新建 / 追加 / 替换三态，tempdir）----
+    // 契约：heading 命名小节，section_md 为正文（标题行由 merge_section 拼装）
+    #[test]
+    fn merge_section_three_states_preserve_original_text() {
+        // 1) 新建（日记不存在 → 空原文 → 标题行 + 正文）
+        let dir = temp_dir();
+        let date = parse_entry_date("2026-12-06").unwrap();
+        let merged = merge_section("", "AI 归纳", "- 要点一");
+        save_entry(&dir.path, date, &merged).unwrap();
+        let entry = get_entry(&dir.path, date).unwrap();
+        assert!(entry.exists);
+        assert_eq!(entry.content, "## AI 归纳\n\n- 要点一\n");
+
+        // 2) 追加：已有用户原文（无该小节）→ 文末追加，原文原样在前
+        let appended = merge_section("今天很忙。\n\n下午开会。", "AI 归纳", "- 要点");
+        assert!(appended.starts_with("今天很忙。\n\n下午开会。\n\n## AI 归纳"), "{appended}");
+        assert!(appended.contains("- 要点"));
+        // 落盘往返
+        save_entry(&dir.path, date, &appended).unwrap();
+        let saved = get_entry(&dir.path, date).unwrap().content;
+        assert_eq!(saved, appended);
+
+        // 3) 替换：已有 `## AI 归纳` 小节 → 标题行保留、正文整体替换，其余原文保留
+        let replaced = merge_section(&saved, "AI 归纳", "- 全新要点");
+        assert!(replaced.contains("## AI 归纳\n\n- 全新要点"), "{replaced}");
+        assert!(!replaced.contains("- 要点\n") && !replaced.ends_with("- 要点"), "旧小节内容被替换: {replaced}");
+        assert!(replaced.contains("今天很忙。"), "用户原文保留");
+        assert!(replaced.contains("下午开会。"), "用户原文保留");
+
+        // 3b) 替换不越界：小节只到下一个 `## ` 级标题，后续小节保留
+        let with_two_sections = "## 上午\n\n写字。\n\n## AI 归纳\n\n- 旧\n\n## 晚上\n\n散步。";
+        let replaced2 = merge_section(with_two_sections, "AI 归纳", "- 新");
+        assert!(replaced2.contains("- 新"), "{replaced2}");
+        assert!(!replaced2.contains("- 旧"), "{replaced2}");
+        assert!(replaced2.contains("## 上午") && replaced2.contains("写字。"), "前节保留");
+        assert!(replaced2.contains("## 晚上") && replaced2.contains("散步。"), "后节保留");
+        // `###` 子标题属于小节内部，不截断
+        let with_sub = "## AI 归纳\n\n### 补充\n\n细节\n\n## 晚上\n\n散步。";
+        let replaced3 = merge_section(with_sub, "AI 归纳", "- 新");
+        assert!(!replaced3.contains("细节"), "子标题内容随小节替换: {replaced3}");
+        assert!(replaced3.contains("散步。"));
+
+        // 追加/替换不重复插入（幂等重放同一小节）
+        let idempotent = merge_section(&replaced2, "AI 归纳", "- 新");
+        assert_eq!(idempotent, replaced2);
     }
 }

@@ -8,10 +8,13 @@
 //!   有值 = 更新该管道 → 返回最终 `PipelineDef`；步骤校验失败 / 空名 →
 //!   `INVALID_INPUT`
 //! - `pipeline_delete` → 入参 `{ id }` → 返回 `{ deleted }`（幂等；运行历史保留）
-//! - `pipeline_run` → 入参 `{ pipelineId, filePaths }`：校验管道与 AI 配置
-//!   （含 ai-template 步骤时）→ 后台执行（全局互斥，进行中 → `INVALID_INPUT`）
-//!   → 返回 `{ runId }`；进度经 `pipeline://progress` 事件推送，
-//!   `pipeline_abort({ runId })` 在步骤边界停止运行
+//! - `pipeline_run` → 入参 `{ pipelineId, filePaths, period? }`：校验管道与 AI
+//!   配置（含 ai-template 步骤时）→ 后台执行（全局互斥，进行中 →
+//!   `INVALID_INPUT`）→ 返回 `{ runId }`；进度经 `pipeline://progress` 事件推送，
+//!   `pipeline_abort({ runId })` 在步骤边界停止运行。
+//!   `period`（任务 12-07 §9.4）为管道含 collect-period 的时间窗模式：
+//!   Some 时免文件选择（`filePaths` 允许为空），由时间窗组 `PeriodContext`
+//!   注入执行器；None 时保持全部旧行为与校验不变
 //! - `pipeline_runs_list` → 最近 20 条运行记录（createdAt 倒序）
 
 use std::path::PathBuf;
@@ -22,11 +25,13 @@ use tauri::{AppHandle, Manager, State};
 use crate::ai::agent::AbortRegistry;
 use crate::ai::model;
 use crate::error::{AppError, AppResult};
+use crate::jobs::model::{PeriodContext, PeriodSources};
 use crate::pipeline::executor::{
     self, AppProgressSink, AppStepDeps, PipelineRunGuard, PipelineRunSpec, PipelineRunningGuard,
 };
 use crate::pipeline::model::{
-    DeleteResult, PipelineDef, PipelineRunRecord, RunStarted, SavePipelineInput,
+    DeleteResult, PipelineDef, PipelineRunRecord, RunPeriodInput, RunStarted, SavePipelineInput,
+    RUN_SOURCE_MANUAL,
 };
 use crate::pipeline::store;
 use crate::storage::library::{LibraryRuntime, LibraryState};
@@ -69,8 +74,34 @@ pub async fn pipeline_delete(
     Ok(DeleteResult { deleted })
 }
 
+/// 时间窗模式（period Some）组 `PeriodContext`（design §9.4）：手动运行不带
+/// 调度语义——目标日 = 窗口末日（手动日报语义）、标题 None（合成作业名
+/// 「时段内容」，避免误建周报标题）、来源照传、非补跑。
+fn build_manual_period_context(period: &RunPeriodInput) -> AppResult<PeriodContext> {
+    let start = period.window_start_date.trim();
+    let end = period.window_end_date.trim();
+    // 日期形状 + 真实日期校验（复用窗口换算的入参校验；换算结果由执行器自算）
+    crate::jobs::model::local_window_utc_bounds(start, end)?;
+    Ok(PeriodContext {
+        window_start_date: start.to_string(),
+        window_end_date: end.to_string(),
+        diary_target_date: Some(end.to_string()),
+        report_title: None,
+        sources: PeriodSources {
+            diary: period.sources.diary,
+            todos: period.sources.todos,
+            notes: period.sources.notes,
+        },
+        catch_up: false,
+    })
+}
+
 /// 开始一次管道运行：校验管道与（含 ai-template 时）AI 配置 → 后台线程执行
 /// （文件级并发 2）→ 命令立即返回 `{ runId }`。全局互斥：已有运行 → `INVALID_INPUT`。
+///
+/// `period` Some（design §9.4 时间窗模式）：免文件选择（`filePaths` 允许为空），
+/// 由时间窗组 `PeriodContext` 注入（管道含 collect-period 时生效）；
+/// None：保持旧行为（至少选择一个文件）。
 #[tauri::command]
 pub fn pipeline_run(
     app: AppHandle,
@@ -79,6 +110,7 @@ pub fn pipeline_run(
     run_guard: State<'_, PipelineRunGuard>,
     pipeline_id: String,
     file_paths: Vec<String>,
+    period: Option<RunPeriodInput>,
 ) -> Result<RunStarted, AppError> {
     if pipeline_id.trim().is_empty() {
         return Err(AppError::InvalidInput("pipelineId 不能为空".to_string()));
@@ -89,9 +121,16 @@ pub fn pipeline_run(
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
         .collect();
-    if paths.is_empty() {
-        return Err(AppError::InvalidInput("请至少选择一个文件".to_string()));
-    }
+    // 时间窗模式免文件选择；其余管道保持旧行为（至少一个文件）
+    let period_context = match &period {
+        Some(input) => Some(build_manual_period_context(input)?),
+        None => {
+            if paths.is_empty() {
+                return Err(AppError::InvalidInput("请至少选择一个文件".to_string()));
+            }
+            None
+        }
+    };
 
     // 锁内加载管道 + 防御性步骤校验 + AI 配置校验（含 ai-template 步骤时）
     let pipeline = {
@@ -119,6 +158,9 @@ pub fn pipeline_run(
         pipeline,
         file_paths: paths,
         job_context: None,
+        period_context,
+        source: RUN_SOURCE_MANUAL,
+        schedule_id: None,
     };
 
     // 后台阻塞执行（pdf 解析 / LLM / 库写入均为阻塞 IO，独立线程不占运行时）
@@ -158,4 +200,59 @@ pub async fn pipeline_runs_list(
 ) -> Result<Vec<PipelineRunRecord>, AppError> {
     let rt = lock_library(&library)?;
     store::list_runs(&rt.conn, 20)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ---- 时间窗入参 → PeriodContext（design §9.4 手动语义）----
+    #[test]
+    fn manual_period_context_maps_window_and_defaults() {
+        let input = RunPeriodInput {
+            window_start_date: "2026-12-01".to_string(),
+            window_end_date: "2026-12-06".to_string(),
+            sources: crate::jobs::model::PeriodSources {
+                diary: true,
+                todos: false,
+                notes: true,
+            },
+        };
+        let ctx = build_manual_period_context(&input).unwrap();
+        assert_eq!(ctx.window_start_date, "2026-12-01");
+        assert_eq!(ctx.window_end_date, "2026-12-06");
+        // 手动日报语义：目标日 = 窗口末日
+        assert_eq!(ctx.diary_target_date.as_deref(), Some("2026-12-06"));
+        // 手动运行不带调度语义：标题 None（合成作业名「时段内容」）、非补跑
+        assert_eq!(ctx.report_title, None);
+        assert!(!ctx.catch_up);
+        assert_eq!(
+            ctx.sources,
+            PeriodSources {
+                diary: true,
+                todos: false,
+                notes: true
+            }
+        );
+    }
+
+    #[test]
+    fn manual_period_input_serde_defaults_sources_all_true() {
+        let input: RunPeriodInput = serde_json::from_value(serde_json::json!({
+            "windowStartDate": "2026-12-06",
+            "windowEndDate": "2026-12-06"
+        }))
+        .unwrap();
+        assert_eq!(input.sources, PeriodSources::default(), "sources 缺省全 true");
+        // 非法窗口日期 → InvalidInput
+        let bad = RunPeriodInput {
+            window_start_date: "2026-12-06".to_string(),
+            window_end_date: "not-a-date".to_string(),
+            sources: PeriodSources::default(),
+        };
+        assert!(matches!(
+            build_manual_period_context(&bad).unwrap_err(),
+            AppError::InvalidInput(_)
+        ));
+    }
 }

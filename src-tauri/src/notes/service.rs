@@ -281,6 +281,30 @@ pub fn list_notes(conn: &Connection, kind: Option<NoteKind>) -> AppResult<Vec<No
     Ok(out)
 }
 
+/// 时间窗内的笔记动态（collect-period 收集用，任务 12-07 §5.2）：
+/// `(title, updated_at)` 升序。`updated_at` 为 UTC RFC3339 微秒串，字典序 =
+/// 时间序（schema v1 注释约定），故 `BETWEEN` 字符串比较即时间范围过滤；
+/// 边界由 `jobs::model::local_window_utc_bounds` 换算（本地自然日 → UTC）。
+pub fn list_notes_in_window(
+    conn: &Connection,
+    start_utc: &str,
+    end_utc: &str,
+) -> AppResult<Vec<(String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT title, updated_at FROM notes \
+         WHERE updated_at BETWEEN ?1 AND ?2 \
+         ORDER BY updated_at ASC, id ASC",
+    )?;
+    let rows = stmt.query_map(params![start_utc, end_utc], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
 /// 网格列表：包含纯文本正文摘录、标签与自定义属性列表，按 `updated_at` 倒序。
 pub fn list_note_cards(
     conn: &Connection,
@@ -3172,5 +3196,74 @@ mod tests {
             Err(AppError::InvalidInput(_))
         ));
         assert_eq!(list_tags_with_count(&env.conn).unwrap().len(), 1);
+    }
+
+    // ---- 任务 12-07：时间窗笔记查询（UTC 字典序 BETWEEN） ----
+    #[test]
+    fn list_notes_in_window_filters_by_updated_at() {
+        let mut env = setup();
+
+        let in_a = create_card(&mut env, "窗口内甲", "x");
+        let in_b = create_card(&mut env, "窗口内乙", "x");
+        let out_early = create_card(&mut env, "窗口外早", "x");
+        let out_late = create_card(&mut env, "窗口外晚", "x");
+
+        // 直接控制 updated_at（UTC RFC3339 微秒串，字典序 = 时间序）
+        {
+            let conn = &env.conn;
+            conn.execute(
+                "UPDATE notes SET updated_at = '2026-12-06T02:00:00.000000Z' WHERE id = ?1",
+                rusqlite::params![in_a.summary.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE notes SET updated_at = '2026-12-06T15:00:00.000000Z' WHERE id = ?1",
+                rusqlite::params![in_b.summary.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE notes SET updated_at = '2026-12-01T00:00:00.000000Z' WHERE id = ?1",
+                rusqlite::params![out_early.summary.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE notes SET updated_at = '2026-12-08T00:00:00.000000Z' WHERE id = ?1",
+                rusqlite::params![out_late.summary.id],
+            )
+            .unwrap();
+        }
+
+        // 窗口 2026-12-06（本地全天 → UTC 边界由 jobs::model 换算）
+        let (start, end) = crate::jobs::model::local_window_utc_bounds("2026-12-06", "2026-12-06")
+            .unwrap();
+        let mut hits = list_notes_in_window(&env.conn, &start, &end).unwrap();
+        assert_eq!(
+            hits.iter().map(|(title, _)| title.as_str()).collect::<Vec<_>>(),
+            vec!["窗口内甲", "窗口内乙"],
+            "窗口命中且按 updated_at 升序"
+        );
+        assert!(
+            hits[0].1 <= hits[1].1,
+            "updated_at 升序（字典序 = 时间序）"
+        );
+
+        // 边界值命中：updated_at 恰为窗口起点
+        {
+            let conn = &env.conn;
+            conn.execute(
+                "UPDATE notes SET updated_at = ?1 WHERE id = ?2",
+                rusqlite::params![start, in_a.summary.id],
+            )
+            .unwrap();
+        }
+        hits = list_notes_in_window(&env.conn, &start, &end).unwrap();
+        assert_eq!(hits.len(), 2, "BETWEEN 含边界");
+
+        // 空窗口 → 空
+        let (s2, e2) = crate::jobs::model::local_window_utc_bounds("2020-01-01", "2020-01-01")
+            .unwrap();
+        assert!(list_notes_in_window(&env.conn, &s2, &e2)
+            .unwrap()
+            .is_empty());
     }
 }

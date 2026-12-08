@@ -59,10 +59,12 @@ import {
   type PipelineRunHandle,
   type PipelineRunRecord,
   type PipelineSaveInput,
+  type RunPeriodInput,
   type RecoveryReport,
   type RenameTagOutcome,
   type SaveDiaryInput,
   type SaveDiaryTemplateInput,
+  type SaveScheduleInput,
   type ResourceCategory,
   type ResourceItem,
   type ResourcePreview,
@@ -77,6 +79,8 @@ import {
   type TagUsage,
   type TemplateDeleteResult,
   type TemplateUpsertInput,
+  type TriggerRunRecord,
+  type TriggerSchedule,
   type TodoDeleteResult,
   type TodoItem,
   type UpdateResourceInput,
@@ -512,8 +516,16 @@ export const api = {
     return call<{ deleted: boolean }>("pipeline_delete", { id });
   },
   /** 启动执行（未配置 AI / 已有运行 / 非法管道时后端抛可读错误） */
-  pipelineRun(pipelineId: string, filePaths: string[]): Promise<PipelineRunHandle> {
-    return call<PipelineRunHandle>("pipeline_run", { pipelineId, filePaths });
+  /**
+   * 运行管道。`period` 仅 collect-period 管道需要：手动选择的时间窗（design.md §9.4），
+   * 后端据此组 PeriodContext（diary_target_date=windowEndDate，标题取「时段内容」）。
+   */
+  pipelineRun(
+    pipelineId: string,
+    filePaths: string[],
+    period?: RunPeriodInput | null,
+  ): Promise<PipelineRunHandle> {
+    return call<PipelineRunHandle>("pipeline_run", { pipelineId, filePaths, period: period ?? null });
   },
   /** 中止运行：当前文件跑完即停 */
   pipelineAbort(runId: string): Promise<void> {
@@ -522,6 +534,25 @@ export const api = {
   /** 最近 20 条运行记录（新→旧） */
   pipelineRunsList(): Promise<PipelineRunRecord[]> {
     return call<PipelineRunRecord[]>("pipeline_runs_list");
+  },
+  /** 定时调度列表（schedules_list，全部调度） */
+  schedulesList(): Promise<TriggerSchedule[]> {
+    return call<TriggerSchedule[]>("schedules_list");
+  },
+  /** 新建 / 更新调度（后端入参为嵌套 `{ input }`，契约见 commands/schedule.rs；可选字段缺省走后端默认值） */
+  scheduleSave(input: SaveScheduleInput): Promise<TriggerSchedule> {
+    return call<TriggerSchedule>("schedule_save", { input });
+  },
+  /** 删除调度（历史触发记录保留，trigger_runs 无外键） */
+  scheduleDelete(id: string): Promise<{ deleted: boolean }> {
+    return call<{ deleted: boolean }>("schedule_delete", { id });
+  },
+  /** 定时触发记录（trigger_runs_list，创建时间倒序；scheduleId/limit 缺省 = 全部 / 后端默认 50 条） */
+  triggerRunsList(scheduleId?: string | null, limit?: number): Promise<TriggerRunRecord[]> {
+    return call<TriggerRunRecord[]>("trigger_runs_list", {
+      scheduleId: scheduleId ?? null,
+      limit: limit ?? null,
+    });
   },
   getZoteroConfig(): Promise<ZoteroConfigPublic> {
     return call<ZoteroConfigPublic>("get_zotero_config");

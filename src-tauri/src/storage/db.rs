@@ -5,8 +5,8 @@ use std::path::Path;
 use rusqlite::Connection;
 
 use super::schema::{
-    SCHEMA_V1, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4,
-    SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9,
+    SCHEMA_V1, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16,
+    SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9,
 };
 use crate::error::AppResult;
 
@@ -49,6 +49,9 @@ fn migrations() -> &'static [(i64, &'static str)] {
         (11, SCHEMA_V11),
         (12, SCHEMA_V12),
         (13, SCHEMA_V13),
+        (14, SCHEMA_V14),
+        (15, SCHEMA_V15),
+        (16, SCHEMA_V16),
     ]
 }
 
@@ -74,7 +77,7 @@ mod tests {
         let version: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 13);
+        assert_eq!(version, 16);
 
         let table_count: i64 = conn
             .query_row(
@@ -82,12 +85,13 @@ mod tests {
                  ('notes','tags','note_tags','properties','note_property_values','note_links',\
                  'saved_views','pending_file_operations','resources','note_revisions','schema_version',\
                  'app_settings','canvas_items','canvases','canvas_strokes',\
-                 'pipelines','pipeline_runs','note_resource_links')",
+                 'pipelines','pipeline_runs','note_resource_links',\
+                 'trigger_schedules','trigger_runs')",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(table_count, 18);
+        assert_eq!(table_count, 20);
     }
 
     #[test]
@@ -109,7 +113,7 @@ mod tests {
         let v_latest: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v_latest, 13);
+        assert_eq!(v_latest, 16);
 
         let resources_exists: bool = conn
             .query_row(
@@ -265,7 +269,7 @@ mod tests {
         let ver: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 13);
+        assert_eq!(ver, 16);
 
         // 允许插入同级 table 类型，同时拒绝非法类型
         conn.execute(
@@ -360,7 +364,7 @@ mod tests {
         let ver: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 13);
+        assert_eq!(ver, 16);
 
         // 默认画布存在，名为「画布」，id 与常量一致（校验脚本字面量未漂移）
         let (default_id, default_name): (String, String) = conn
@@ -478,7 +482,7 @@ mod tests {
         let ver: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 13);
+        assert_eq!(ver, 16);
 
         // 表与索引存在
         let table_exists: bool = conn
@@ -617,7 +621,7 @@ mod tests {
         let ver: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 13);
+        assert_eq!(ver, 16);
 
         // 两表与索引存在
         for name in ["pipelines", "pipeline_runs"] {
@@ -742,7 +746,7 @@ mod tests {
         let ver: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 13);
+        assert_eq!(ver, 16);
 
         let tags_json: String = conn
             .query_row("SELECT tags_json FROM resources WHERE id = 'r1'", [], |r| {
@@ -799,7 +803,7 @@ mod tests {
         let ver: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 13);
+        assert_eq!(ver, 16);
 
         let props_json: String = conn
             .query_row(
@@ -809,5 +813,264 @@ mod tests {
             )
             .unwrap();
         assert_eq!(props_json, "[]");
+    }
+
+    #[test]
+    fn migration_v14_adds_resource_url_column_defaulting_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = setup(dir.path());
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);")
+            .unwrap();
+        for script in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13,
+        ] {
+            conn.execute_batch(script).unwrap();
+        }
+
+        // v13 存量文件型资料行
+        conn.execute(
+            "INSERT INTO resources \
+             (id, name, stored_name, extension, mime_type, size_bytes, sha256, category, description, created_at, updated_at) \
+             VALUES ('r1', 'paper.pdf', 'r1.pdf', 'pdf', 'application/pdf', 12, 'abc', 'document', '', 'x', 'x')",
+            [],
+        )
+        .unwrap();
+
+        run_migrations(&conn).unwrap();
+        run_migrations(&conn).unwrap(); // 幂等
+
+        let ver: i64 = conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, 16);
+
+        // 旧行 url 默认空串
+        let url: String = conn
+            .query_row("SELECT url FROM resources WHERE id = 'r1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(url, "");
+
+        // 新列可写（网页资源条目）
+        conn.execute(
+            "UPDATE resources SET url = 'https://example.com/article', category = 'web' WHERE id = 'r1'",
+            [],
+        )
+        .unwrap();
+        let (url, category): (String, String) = conn
+            .query_row(
+                "SELECT url, category FROM resources WHERE id = 'r1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(url, "https://example.com/article");
+        assert_eq!(category, "web");
+    }
+
+    #[test]
+    fn migration_v15_merges_code_into_other_and_splits_media() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = setup(dir.path());
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);")
+            .unwrap();
+        for script in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14,
+        ] {
+            conn.execute_batch(script).unwrap();
+        }
+
+        // v14 存量：code 行 + media 各扩展名/MIME 兜底行
+        let insert = |id: &str, ext: &str, mime: &str, category: &str| {
+            conn.execute(
+                "INSERT INTO resources \
+                 (id, name, stored_name, extension, mime_type, size_bytes, sha256, category, description, created_at, updated_at) \
+                 VALUES (?1, ?1, ?1 || '.x', ?2, ?3, 1, 'h', ?4, '', 'x', 'x')",
+                rusqlite::params![id, ext, mime, category],
+            )
+            .unwrap();
+        };
+        insert("c1", "rs", "text/plain", "code");
+        insert("m1", "mp3", "audio/mpeg", "media");
+        insert("m2", "mkv", "video/x-matroska", "media");
+        insert("m3", "", "audio/flac", "media");
+        insert("m4", "", "video/mp4", "media");
+        insert("m5", "bin", "application/octet-stream", "media");
+        insert("d1", "pdf", "application/pdf", "document");
+
+        run_migrations(&conn).unwrap();
+        run_migrations(&conn).unwrap(); // 幂等
+
+        let ver: i64 = conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, 16);
+
+        let category_of = |id: &str| -> String {
+            conn.query_row(
+                "SELECT category FROM resources WHERE id = ?1",
+                rusqlite::params![id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        // code → other
+        assert_eq!(category_of("c1"), "other");
+        // media 按扩展名拆分
+        assert_eq!(category_of("m1"), "audio");
+        assert_eq!(category_of("m2"), "video");
+        // media 按 MIME 兜底拆分
+        assert_eq!(category_of("m3"), "audio");
+        assert_eq!(category_of("m4"), "video");
+        // 无法识别 → other
+        assert_eq!(category_of("m5"), "other");
+        // 其他分类不受影响
+        assert_eq!(category_of("d1"), "document");
+    }
+
+    // 迁移 v16 专测（管道定时任务 PRD R1/design §1）：v15 形状库 → v16 增量建两表
+    // + pipeline_runs 两列，既有数据零丢失；trigger_kind / outcome CHECK、
+    // schedule_id 无外键（删调度历史仍列）、source 默认 manual 生效。
+    #[test]
+    fn migration_v16_adds_trigger_tables_and_run_source_losslessly() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = setup(dir.path());
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);")
+            .unwrap();
+        for script in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15,
+        ] {
+            conn.execute_batch(script).unwrap();
+        }
+
+        // v15 存量：一条管道 + 一条运行记录
+        conn.execute(
+            "INSERT INTO pipelines (id, name, steps_json, created_at, updated_at) \
+             VALUES ('p1', '读书管道', '[]', 'x', 'x')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO pipeline_runs \
+             (id, pipeline_id, pipeline_name, status, total_files, created_at) \
+             VALUES ('r1', 'p1', '读书管道', 'running', 1, 'x')",
+            [],
+        )
+        .unwrap();
+
+        run_migrations(&conn).unwrap();
+        run_migrations(&conn).unwrap(); // 幂等
+
+        let ver: i64 = conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, 16);
+
+        // 两表与索引存在
+        for name in ["trigger_schedules", "trigger_runs"] {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                    rusqlite::params![name],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(exists, "{name} 表应存在");
+        }
+        for index in [
+            "idx_trigger_schedules_enabled",
+            "idx_trigger_runs_created_at",
+            "idx_trigger_runs_schedule",
+        ] {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
+                    rusqlite::params![index],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(exists, "{index} 索引应存在");
+        }
+
+        // v15 数据无损：旧行 source 默认 'manual'、schedule_id 为 NULL
+        let (source, schedule_id): (String, Option<String>) = conn
+            .query_row(
+                "SELECT source, schedule_id FROM pipeline_runs WHERE id = 'r1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(source, "manual");
+        assert_eq!(schedule_id, None);
+
+        // trigger_schedules：合法 daily 行；非法 kind 被 CHECK 拒绝
+        conn.execute(
+            "INSERT INTO trigger_schedules \
+             (id, pipeline_id, name, trigger_kind, time_of_day, weekday, day_offset, \
+              catch_up, enabled, created_at, updated_at) \
+             VALUES ('s1', 'p1', '每日日报', 'daily', '09:00', NULL, -1, 1, 1, 'x', 'x')",
+            [],
+        )
+        .unwrap();
+        let bad_kind = conn
+            .execute(
+                "INSERT INTO trigger_schedules \
+                 (id, pipeline_id, name, trigger_kind, time_of_day, weekday, day_offset, \
+                  catch_up, enabled, created_at, updated_at) \
+                 VALUES ('bad', 'p1', '坏调度', 'hourly', '09:00', NULL, -1, 1, 1, 'x', 'x')",
+                [],
+            )
+            .unwrap_err();
+        assert_eq!(
+            bad_kind.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation)
+        );
+
+        // trigger_runs：合法 outcome；非法 outcome 被 CHECK 拒绝
+        conn.execute(
+            "INSERT INTO trigger_runs \
+             (id, schedule_id, schedule_name, pipeline_id, planned_slot, outcome, detail, run_id, created_at) \
+             VALUES ('t1', 's1', '每日日报', 'p1', '2026-12-07T09:00', 'fired', '', 'r1', 'x')",
+            [],
+        )
+        .unwrap();
+        let bad_outcome = conn
+            .execute(
+                "INSERT INTO trigger_runs \
+                 (id, schedule_id, schedule_name, pipeline_id, planned_slot, outcome, created_at) \
+                 VALUES ('t2', 's1', '每日日报', 'p1', '2026-12-07T09:00', 'retried', 'x')",
+                [],
+            )
+            .unwrap_err();
+        assert_eq!(
+            bad_outcome.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation)
+        );
+
+        // schedule_id 无外键：删除调度后触发历史仍列
+        conn.execute("DELETE FROM trigger_schedules WHERE id = 's1'", []).unwrap();
+        let runs_left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM trigger_runs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(runs_left, 1, "删调度后触发历史仍保留");
+
+        // pipeline_runs.schedule_id 可写（定时触发反向关联；无外键）
+        conn.execute(
+            "UPDATE pipeline_runs SET source = 'scheduled', schedule_id = 's1' WHERE id = 'r1'",
+            [],
+        )
+        .unwrap();
+        let (source, schedule_id): (String, String) = conn
+            .query_row(
+                "SELECT source, schedule_id FROM pipeline_runs WHERE id = 'r1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((source.as_str(), schedule_id.as_str()), ("scheduled", "s1"));
     }
 }

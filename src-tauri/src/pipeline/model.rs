@@ -14,6 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::jobs::model::PeriodSources;
 use crate::notes::model::NoteKind;
 use crate::resources::model::ResourceCategory;
 
@@ -22,6 +23,13 @@ pub const STEP_SAVE_RESOURCE: &str = "save-resource";
 pub const STEP_PDF_EXTRACT: &str = "pdf-extract";
 pub const STEP_AI_TEMPLATE: &str = "ai-template";
 pub const STEP_CREATE_NOTE: &str = "create-note";
+pub const STEP_COLLECT_PERIOD: &str = "collect-period";
+pub const STEP_WRITE_DIARY: &str = "write-diary";
+
+/// 运行来源（迁移 v16 `pipeline_runs.source` 列；管道运行的触发方）。
+pub const RUN_SOURCE_MANUAL: &str = "manual";
+pub const RUN_SOURCE_ZOTERO: &str = "zotero";
+pub const RUN_SOURCE_SCHEDULED: &str = "scheduled";
 
 /// 管道步骤（design.md §1）：四类 tagged enum，`tag = "type"`。
 /// serde rename 需字面量（常量仅用于代码内引用，二者一致性由单测守护）；
@@ -53,6 +61,28 @@ pub enum PipelineStep {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tags: Vec<String>,
     },
+    /// 收集时段内容（任务 12-07 R3）：定时/运行对话框注入的时间窗内的
+    /// 日记 / 已完成待办 / 笔记动态 → 合成 Markdown（ai-template 的输入）。
+    /// 必须为管道第一步；`sources` 缺省全 true。
+    #[serde(rename = "collect-period", rename_all = "camelCase")]
+    CollectPeriod {
+        #[serde(default)]
+        sources: PeriodSources,
+    },
+    /// 写入日记（任务 12-07 R4）：上游 ai-template 产物写入目标日记的
+    /// `## {heading}` 小节（存在则整节替换，否则文末追加）；前置必须有
+    /// ai-template。目标日取 PeriodContext.diaryTargetDate。
+    #[serde(rename = "write-diary", rename_all = "camelCase")]
+    WriteDiary {
+        /// 小节标题（缺省「AI 归纳」）。
+        #[serde(default = "default_write_diary_heading")]
+        heading: String,
+    },
+}
+
+/// write-diary 的缺省小节标题（serde default）。
+fn default_write_diary_heading() -> String {
+    "AI 归纳".to_string()
 }
 
 impl PipelineStep {
@@ -63,6 +93,8 @@ impl PipelineStep {
             PipelineStep::PdfExtract => STEP_PDF_EXTRACT,
             PipelineStep::AiTemplate { .. } => STEP_AI_TEMPLATE,
             PipelineStep::CreateNote { .. } => STEP_CREATE_NOTE,
+            PipelineStep::CollectPeriod { .. } => STEP_COLLECT_PERIOD,
+            PipelineStep::WriteDiary { .. } => STEP_WRITE_DIARY,
         }
     }
 
@@ -134,6 +166,22 @@ pub struct DeleteResult {
     pub deleted: bool,
 }
 
+/// `pipeline_run` 可选时间窗入参（design §9.4）：管道含 `collect-period`
+/// 时，前端以时间窗替代文件选择（手动运行定时型管道）。手动运行不带
+/// 调度语义：`diary_target_date` = windowEndDate（手动日报语义），
+/// `report_title` = None（合成作业名「时段内容」，避免误建周报标题）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunPeriodInput {
+    /// 本地自然日窗口起（含头，`YYYY-MM-DD`）。
+    pub window_start_date: String,
+    /// 本地自然日窗口止（含尾，`YYYY-MM-DD`）。
+    pub window_end_date: String,
+    /// 来源开关（缺省全 true，与 collect-period 步骤配置取交集生效）。
+    #[serde(default)]
+    pub sources: crate::jobs::model::PeriodSources,
+}
+
 /// `pipeline_run` 返回：后台运行 id（进度经 `pipeline://progress` 事件推送）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -152,6 +200,8 @@ mod tests {
         assert_eq!(STEP_PDF_EXTRACT, "pdf-extract");
         assert_eq!(STEP_AI_TEMPLATE, "ai-template");
         assert_eq!(STEP_CREATE_NOTE, "create-note");
+        assert_eq!(STEP_COLLECT_PERIOD, "collect-period");
+        assert_eq!(STEP_WRITE_DIARY, "write-diary");
         let steps = vec![
             PipelineStep::SaveResource { category: None },
             PipelineStep::PdfExtract,
@@ -163,12 +213,20 @@ mod tests {
                 kind: NoteKind::Card,
                 tags: vec![],
             },
+            PipelineStep::CollectPeriod {
+                sources: Default::default(),
+            },
+            PipelineStep::WriteDiary {
+                heading: "AI 归纳".to_string(),
+            },
         ];
         for (step, constant) in steps.iter().zip([
             STEP_SAVE_RESOURCE,
             STEP_PDF_EXTRACT,
             STEP_AI_TEMPLATE,
             STEP_CREATE_NOTE,
+            STEP_COLLECT_PERIOD,
+            STEP_WRITE_DIARY,
         ]) {
             assert_eq!(step.step_type(), constant);
         }
@@ -233,6 +291,54 @@ mod tests {
         );
         // 非法 type 拒绝
         assert!(serde_json::from_str::<Vec<PipelineStep>>(r#"[{"type":"ocr"}]"#).is_err());
+    }
+
+    #[test]
+    fn period_steps_serialize_with_defaults_and_roundtrip() {
+        // collect-period：sources 缺省全 true；write-diary：heading 缺省「AI 归纳」
+        let steps: Vec<PipelineStep> = serde_json::from_str(
+            r#"[
+                {"type":"collect-period"},
+                {"type":"write-diary"}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(steps[0].step_type(), STEP_COLLECT_PERIOD);
+        assert_eq!(steps[1].step_type(), STEP_WRITE_DIARY);
+        let PipelineStep::CollectPeriod { sources } = &steps[0] else {
+            panic!("collect-period variant");
+        };
+        assert_eq!(*sources, crate::jobs::model::PeriodSources::default());
+        let PipelineStep::WriteDiary { heading } = &steps[1] else {
+            panic!("write-diary variant");
+        };
+        assert_eq!(heading, "AI 归纳", "heading serde default");
+
+        // 显式字段序列化为 camelCase 且 tag 正确
+        let explicit = vec![
+            PipelineStep::CollectPeriod {
+                sources: crate::jobs::model::PeriodSources {
+                    diary: true,
+                    todos: false,
+                    notes: true,
+                },
+            },
+            PipelineStep::WriteDiary {
+                heading: "本周小结".to_string(),
+            },
+        ];
+        let json = serde_json::to_value(&explicit).unwrap();
+        assert_eq!(json[0]["type"], "collect-period");
+        assert_eq!(json[0]["sources"]["todos"], false);
+        assert_eq!(json[1]["type"], "write-diary");
+        assert_eq!(json[1]["heading"], "本周小结");
+
+        // 非法 sources 键由 PeriodSources 自身的 serde 拒绝是不成立的（bool 宽松），
+        // 但 tag 路径必须严格
+        assert!(
+            serde_json::from_str::<PipelineStep>(r#"{"type":"write-diary","heading":""}"#).is_ok(),
+            "空 heading 允许（由 validate/执行层决定语义）"
+        );
     }
 
     #[test]

@@ -55,6 +55,11 @@ pub struct TodoItem {
     pub created_at: u64,
     /// 最近更新时间（Unix 毫秒）。
     pub updated_at: u64,
+    /// 完成时间（Unix 毫秒）；`None` = 未完成。`serde default` 兼容旧 JSON
+    /// （历史数据不追溯：旧文件里已 done 但无 completedAt 的条目不参与
+    /// 「某时段完成」窗口收集，PRD 可接受）。
+    #[serde(default)]
+    pub completed_at: Option<u64>,
 }
 
 /// 新建/更新待办入参：`id` 为 None/空白 = 新建；否则按 id 更新。
@@ -223,11 +228,21 @@ pub fn upsert(dir: &Path, input: UpsertTodoInput) -> AppResult<Vec<TodoItem>> {
                 date: input.date,
                 created_at: now,
                 updated_at: now,
+                // 新建即 done：完成时间 = 本次保存时刻
+                completed_at: input.done.then_some(now),
             });
         }
         UpsertMode::Update(id) => {
             let Some(item) = items.iter_mut().find(|item| item.id == id) else {
                 return Err(AppError::InvalidInput(format!("todo not found: {id}")));
+            };
+            // completed_at 推断（服务端权威，design §6）：翻转 done=false→true 记 now；
+            // 置回 done=false 清空；持续 done=true 保留旧值（含 None——旧文件里
+            // 已 done 但无完成时间的条目不追溯，不参与窗口收集）
+            item.completed_at = match (input.done, item.done, item.completed_at) {
+                (true, false, _) => Some(now),
+                (false, _, _) => None,
+                (true, true, kept) => kept,
             };
             item.title = input.title;
             item.done = input.done;
@@ -572,12 +587,14 @@ mod tests {
             date: Some("2026-12-08".to_string()),
             created_at: 1_765_000_000_000,
             updated_at: 1_765_000_000_001,
+            completed_at: None,
         };
         let json = serde_json::to_value(&item).unwrap();
         assert_eq!(json["type"], "important-not-urgent");
         assert_eq!(json["createdAt"], 1_765_000_000_000u64);
         assert_eq!(json["updatedAt"], 1_765_000_000_001u64);
         assert_eq!(json["date"], "2026-12-08");
+        assert_eq!(json["completedAt"], serde_json::Value::Null);
         assert!(json.get("todoType").is_none(), "不得出现 todoType 键");
         assert!(json.get("todo_type").is_none());
 
@@ -601,5 +618,86 @@ mod tests {
         let no_date: TodoItem =
             serde_json::from_str(r#"{"id":"11111111-2222-4333-8444-555555555555","title":"t","done":false,"type":"normal","date":null,"createdAt":1,"updatedAt":1}"#).unwrap();
         assert_eq!(no_date.date, None);
+    }
+
+    // ---- completed_at：旧 JSON 兼容 + upsert 推断三分支 ----
+    #[test]
+    fn old_json_without_completed_at_deserializes_with_none() {
+        // 旧文件（无 completedAt 字段）反序列化兼容（serde default）
+        let items: Vec<TodoItem> = serde_json::from_str(
+            r#"[{"id":"11111111-2222-4333-8444-555555555555","title":"历史待办","done":true,
+                 "type":"normal","date":null,"createdAt":1,"updatedAt":2}]"#,
+        )
+        .unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].done);
+        assert_eq!(items[0].completed_at, None, "旧数据不追溯完成时间");
+
+        // 旧文件落地后重新保存且持续 done=true → 仍保留 None（不参与窗口收集）
+        let dir = temp_dir();
+        fs::create_dir_all(&dir.path).unwrap();
+        fs::write(
+            dir.path.join("todos.json"),
+            r#"[{"id":"11111111-2222-4333-8444-555555555555","title":"历史待办","done":true,"type":"normal","date":null,"createdAt":1,"updatedAt":2}]"#,
+        )
+        .unwrap();
+        let mut keep = input("历史待办", TodoType::Normal, None);
+        keep.id = Some("11111111-2222-4333-8444-555555555555".to_string());
+        keep.done = true;
+        let kept = upsert(&dir.path, keep).unwrap();
+        assert_eq!(
+            kept[0].completed_at,
+            None,
+            "旧 done 条目持续 done 不回填完成时间（不追溯）"
+        );
+    }
+
+    #[test]
+    fn upsert_completed_at_inference_three_branches() {
+        let dir = temp_dir();
+        // 1) 新建即 done → completed_at = 创建时刻
+        let mut first = input("立即完成", TodoType::Normal, None);
+        first.done = true;
+        let created = upsert(&dir.path, first).unwrap();
+        assert!(created[0].completed_at.is_some());
+        let id = created[0].id.clone();
+        let first_completed = created[0].completed_at.unwrap();
+
+        // 2) 持续 done=true（重新保存但未翻转）→ 保留首次完成时间
+        let mut keep = input("立即完成", TodoType::Normal, None);
+        keep.id = Some(id.clone());
+        keep.done = true;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let kept = upsert(&dir.path, keep).unwrap();
+        let kept_item = kept.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(
+            kept_item.completed_at,
+            Some(first_completed),
+            "持续 done 保留首次完成时间"
+        );
+
+        // 3) 翻转 done=true → false → 清空
+        let mut reopen = input("立即完成", TodoType::Normal, None);
+        reopen.id = Some(id.clone());
+        reopen.done = false;
+        let reopened = upsert(&dir.path, reopen).unwrap();
+        assert_eq!(
+            reopened.iter().find(|t| t.id == id).unwrap().completed_at,
+            None
+        );
+
+        // 4) 再翻转 false → true → 记录新的完成时间
+        let mut redo = input("立即完成", TodoType::Normal, None);
+        redo.id = Some(id.clone());
+        redo.done = true;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let redone = upsert(&dir.path, redo).unwrap();
+        let redone_at = redone
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .completed_at
+            .unwrap();
+        assert!(redone_at > first_completed, "重新完成记新的时间");
     }
 }

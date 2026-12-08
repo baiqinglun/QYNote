@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useDialogFocus, useSavePipeline, useTemplates } from "../../hooks";
 import { KIND_LABELS } from "../../lib/constants";
 import { normalizeTags } from "../../lib/format";
-import type { NoteKind, NoteTemplate, PipelineDef, PipelineStep } from "../../lib/types";
+import type { NoteKind, NoteTemplate, PeriodSources, PipelineDef, PipelineStep } from "../../lib/types";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -13,7 +13,13 @@ import {
   XIcon,
 } from "../Icons";
 import { TagInput } from "../TagInput";
-import { PipelineStepIcon, PIPELINE_STEP_LABELS } from "./stepMeta";
+import {
+  defaultPeriodSources,
+  describeStepBrief,
+  PipelineStepIcon,
+  PIPELINE_STEP_LABELS,
+  WRITE_DIARY_DEFAULT_HEADING,
+} from "./stepMeta";
 
 interface PipelineBuilderDialogProps {
   isOpen: boolean;
@@ -29,6 +35,8 @@ const STEP_TYPES: PipelineStep["type"][] = [
   "pdf-extract",
   "ai-template",
   "create-note",
+  "collect-period",
+  "write-diary",
 ];
 
 const STEP_TYPE_HINTS: Record<PipelineStep["type"], string> = {
@@ -36,6 +44,8 @@ const STEP_TYPE_HINTS: Record<PipelineStep["type"], string> = {
   "pdf-extract": "提取 PDF 文本层",
   "ai-template": "按模板结构调 AI 填充",
   "create-note": "把处理内容生成笔记",
+  "collect-period": "收集时间窗内的日记 / 待办 / 笔记动态",
+  "write-diary": "把 AI 产出写回目标日记小节",
 };
 
 /** 新步骤的默认参数（ai-template / create-note 参数必填或需校验，先给中性默认） */
@@ -49,13 +59,19 @@ function createDefaultStep(type: PipelineStep["type"]): PipelineStep {
       return { type: "ai-template", templateFileName: "" };
     case "create-note":
       return { type: "create-note", kind: "long", tags: [] };
+    case "collect-period":
+      return { type: "collect-period", sources: defaultPeriodSources() };
+    case "write-diary":
+      return { type: "write-diary" };
   }
 }
 
 /**
- * 客户端校验（与后端 validate_steps 同规则，保存前拦截；design.md §3.3）：
+ * 客户端校验（与后端 validate_steps 同规则，保存前拦截；design.md §3.3 / §9.1）：
  * - ai-template 必选模板；
- * - create-note 的前置步骤链中必须存在 pdf-extract 或 ai-template（否则无内容来源）。
+ * - create-note 的前置步骤链中必须存在 pdf-extract 或 ai-template（否则无内容来源）；
+ * - collect-period 必须是第一步（定时/时间窗注入的内容只能作为管道起点）；
+ * - write-diary 的前置步骤链中必须存在 ai-template（写入的是 AI 归纳产出）。
  * 返回 { 行索引 → 错误文案 }。
  */
 function validateSteps(steps: PipelineStep[]): Record<number, string> {
@@ -70,6 +86,15 @@ function validateSteps(steps: PipelineStep[]): Record<number, string> {
         .some((prev) => prev.type === "pdf-extract" || prev.type === "ai-template");
       if (!hasSource) {
         errors[index] = "前置步骤缺少内容来源（需「PDF 解析」或「AI 模板解析」）";
+      }
+    }
+    if (step.type === "collect-period" && index !== 0) {
+      errors[index] = "「收集时段内容」必须是第一步";
+    }
+    if (step.type === "write-diary") {
+      const hasAiTemplate = steps.slice(0, index).some((prev) => prev.type === "ai-template");
+      if (!hasAiTemplate) {
+        errors[index] = "前置步骤缺少「AI 模板解析」（写入日记需要其归纳产出）";
       }
     }
   });
@@ -117,6 +142,8 @@ function StepEditorRow({
     if (step.extraInstruction && step.extraInstruction.trim() !== "") {
       summary += " · 附加指令";
     }
+  } else if (step.type === "collect-period" || step.type === "write-diary") {
+    summary = describeStepBrief(step);
   } else {
     const tags = step.tags ?? [];
     summary =
@@ -256,6 +283,78 @@ function StepEditorRow({
               aria-label="附加指令"
               className="scrollable w-full resize-y rounded-md border border-border bg-elevated p-2 text-xs text-fg placeholder:text-fg-muted focus:border-accent focus:outline-none disabled:opacity-50"
             />
+          </div>
+        ) : null}
+
+        {step.type === "collect-period" ? (
+          <div className="space-y-1.5">
+            <div role="group" aria-label="收集来源" className="flex flex-wrap items-center gap-3">
+              <span className="shrink-0 text-[11px] text-fg-secondary">收集来源</span>
+              {(
+                [
+                  ["diary", "日记文本"],
+                  ["todos", "已完成待办"],
+                  ["notes", "笔记动态"],
+                ] as [keyof PeriodSources, string][]
+              ).map(([source, label]) => (
+                <label
+                  key={source}
+                  className="flex cursor-pointer items-center gap-1.5 text-[11px] text-fg-secondary"
+                >
+                  <input
+                    type="checkbox"
+                    checked={step.sources?.[source] ?? true}
+                    disabled={disabled}
+                    onChange={(event) =>
+                      onUpdate({
+                        type: "collect-period",
+                        sources: {
+                          diary: step.sources?.diary ?? true,
+                          todos: step.sources?.todos ?? true,
+                          notes: step.sources?.notes ?? true,
+                          [source]: event.target.checked,
+                        },
+                      })
+                    }
+                    className="h-3.5 w-3.5 accent-accent"
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+            <p className="text-[11px] text-fg-muted">
+              必须为第一步；时间窗由定时任务注入，手动运行时在执行对话框中选择。
+            </p>
+          </div>
+        ) : null}
+
+        {step.type === "write-diary" ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              htmlFor={`pipeline-step-${index}-heading`}
+              className="shrink-0 text-[11px] text-fg-secondary"
+            >
+              日记小节标题
+            </label>
+            <input
+              id={`pipeline-step-${index}-heading`}
+              type="text"
+              value={step.heading ?? WRITE_DIARY_DEFAULT_HEADING}
+              disabled={disabled}
+              onChange={(event) => {
+                const value = event.target.value.trim();
+                onUpdate({
+                  type: "write-diary",
+                  heading: value === "" || value === WRITE_DIARY_DEFAULT_HEADING ? undefined : value,
+                });
+              }}
+              placeholder={WRITE_DIARY_DEFAULT_HEADING}
+              aria-label="日记小节标题"
+              className="min-w-0 flex-1 rounded-md border border-border bg-elevated px-2 py-1 text-xs text-fg placeholder:text-fg-muted focus:border-accent focus:outline-none disabled:opacity-50"
+            />
+            <span className="shrink-0 text-[10px] text-fg-muted">
+              写入 `## 标题` 小节；已有该节则整节替换，不动用户原文
+            </span>
           </div>
         ) : null}
 

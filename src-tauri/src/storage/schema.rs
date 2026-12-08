@@ -11,6 +11,85 @@ INSERT INTO schema_version (version) VALUES (13);
 COMMIT;
 "#;
 
+/// 数据库迁移 v14：为 `resources` 表补充网页资源地址列 `url`。
+///
+/// 网页资源（category='web'）为纯 DB 条目：无盘上实体文件，`stored_name` 用合成值
+/// `web-<uuid>`（永不含 `.`，与真实 `<uuid>.<ext>` 无碰撞），文件型资料 `url` 恒为空串。
+pub const SCHEMA_V14: &str = r#"
+BEGIN;
+ALTER TABLE resources ADD COLUMN url TEXT NOT NULL DEFAULT '';
+INSERT INTO schema_version (version) VALUES (14);
+COMMIT;
+"#;
+
+/// 数据库迁移 v15：资料分类调整（design §10）——移除独立 `code` 分类（并入 other），
+/// 原 `media` 按扩展名拆分为 `audio`/`video`，无法识别扩展/MIME 的回退 other。
+pub const SCHEMA_V15: &str = r#"
+BEGIN;
+UPDATE resources SET category='other' WHERE category='code';
+UPDATE resources SET category=CASE
+  WHEN lower(extension) IN ('mp3','wav','flac','ogg','m4a','aac','wma','opus') THEN 'audio'
+  WHEN lower(extension) IN ('mp4','mkv','avi','mov','webm','wmv','flv','m4v') THEN 'video'
+  WHEN lower(mime_type) LIKE 'audio/%' THEN 'audio'
+  WHEN lower(mime_type) LIKE 'video/%' THEN 'video'
+  ELSE 'other' END
+WHERE category='media';
+INSERT INTO schema_version (version) VALUES (15);
+COMMIT;
+"#;
+
+/// 数据库迁移 v16：管道定时任务（任务 prd/design §1；一次迁移建两表 + 两列，增量升级，v15 旧库无损）。
+///
+/// - `trigger_schedules`：调度配置（设备本地配置类数据，不同步，同 pipelines 先例）。
+///   `trigger_kind` CHECK 约束 `daily|weekly`；`time_of_day` 为本地时区 `HH:MM`
+///   （格式校验在 store 层，正则 + 真实时刻）；`weekday` 仅 weekly 有值
+///   （0=周一 … 6=周日，daily 必须 NULL，约束由 store 层校验）；
+///   `day_offset` 仅 daily 语义（目标日 = 触发日 + offset 天）；`last_slot` 为
+///   最后一次已处置（触发或跳过）的槽位 `'YYYY-MM-DDTHH:MM'` 本地，槽位一次性消费；
+/// - `trigger_runs`：触发历史。`schedule_id` **故意不加外键**——调度删除后历史仍列
+///   （同 pipeline_runs 先例），`schedule_name` 快照保证可读；`outcome` CHECK 约束
+///   `fired|catch_up|skipped|failed`；`run_id` 关联 pipeline_runs.id（fired/catch_up
+///   且成功启动时写入，无外键，运行记录删除后触发历史仍列）；
+/// - `pipeline_runs` 补两列：`source` 区分触发来源（manual|zotero|scheduled，默认
+///   manual），`schedule_id` 反向关联调度（定时触发时写入，无外键）。
+pub const SCHEMA_V16: &str = r#"
+BEGIN;
+CREATE TABLE trigger_schedules (
+  id TEXT PRIMARY KEY,
+  pipeline_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  trigger_kind TEXT NOT NULL CHECK (trigger_kind IN ('daily','weekly')),
+  time_of_day TEXT NOT NULL,
+  weekday INTEGER,
+  day_offset INTEGER NOT NULL DEFAULT -1,
+  catch_up INTEGER NOT NULL DEFAULT 1,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_slot TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_trigger_schedules_enabled ON trigger_schedules(enabled);
+
+CREATE TABLE trigger_runs (
+  id TEXT PRIMARY KEY,
+  schedule_id TEXT NOT NULL,
+  schedule_name TEXT NOT NULL,
+  pipeline_id TEXT NOT NULL,
+  planned_slot TEXT NOT NULL,
+  outcome TEXT NOT NULL CHECK (outcome IN ('fired','catch_up','skipped','failed')),
+  detail TEXT NOT NULL DEFAULT '',
+  run_id TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_trigger_runs_created_at ON trigger_runs(created_at DESC);
+CREATE INDEX idx_trigger_runs_schedule ON trigger_runs(schedule_id, created_at DESC);
+
+ALTER TABLE pipeline_runs ADD COLUMN source TEXT NOT NULL DEFAULT 'manual';
+ALTER TABLE pipeline_runs ADD COLUMN schedule_id TEXT;
+INSERT INTO schema_version (version) VALUES (16);
+COMMIT;
+"#;
+
 pub const SCHEMA_V1: &str = r#"
 BEGIN;
 CREATE TABLE notes (

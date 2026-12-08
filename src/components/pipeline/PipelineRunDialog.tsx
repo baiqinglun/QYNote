@@ -8,11 +8,14 @@ import {
   usePipelines,
   type ActivePipelineRun,
 } from "../../hooks";
+import { parseDiaryDate } from "../../lib/diaryTemplate";
 import { formatRelativeTime } from "../../lib/format";
-import type { PipelineDef, PipelineRunRecord } from "../../lib/types";
+import { periodWindow, type PeriodWindowPreset } from "../../lib/scheduleTime";
+import type { PeriodSources, PipelineDef, PipelineRunRecord } from "../../lib/types";
 import { ConfirmDialog } from "../ConfirmDialog";
 import {
   AlertIcon,
+  CalendarIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -109,6 +112,17 @@ export function PipelineRunDialog({
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
+  /**
+   * 时间窗模式（design.md §9.4）：管道含 collect-period 时替代文件选择区——
+   * 起止自然日（含头含尾）+ 三类来源开关；仅对该类管道生效，其余管道零变化。
+   */
+  const [periodStart, setPeriodStart] = useState("");
+  const [periodEnd, setPeriodEnd] = useState("");
+  const [periodSources, setPeriodSources] = useState<PeriodSources>({
+    diary: true,
+    todos: true,
+    notes: true,
+  });
   /** 对话框关闭时快照的文件列表（重开后恢复，运行态由 runner 保留） */
   const filesRef = useRef<PickedFile[]>([]);
   const wasOpenRef = useRef(false);
@@ -116,18 +130,28 @@ export function PipelineRunDialog({
   const run = runner.run;
   const isRunning = run !== null && !run.finished;
 
-  // 开→关边沿恢复/快照文件列表（wasOpen 守卫避免打开期间 files 变化触发回滚）
+  // 开→关边沿恢复/快照文件列表（wasOpen 守卫避免打开期间 files 变化触发回滚）；
+  // 打开时把时间窗重置为「今天」
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
       setFiles(filesRef.current);
       setNotices([]);
       setIsDragOver(false);
+      const today = periodWindow("today", new Date());
+      setPeriodStart(today.windowStartDate);
+      setPeriodEnd(today.windowEndDate);
     }
     if (!isOpen && wasOpenRef.current) {
       filesRef.current = files;
     }
     wasOpenRef.current = isOpen;
   }, [isOpen, files]);
+
+  const applyPeriodPreset = useCallback((preset: PeriodWindowPreset) => {
+    const window = periodWindow(preset, new Date());
+    setPeriodStart(window.windowStartDate);
+    setPeriodEnd(window.windowEndDate);
+  }, []);
 
   // ---------------------------------------------------------------------------
   // PDF 文件拖入：Tauri webview 级 drag-drop 事件（唯一能拿到绝对路径的文件入口，
@@ -225,15 +249,45 @@ export function PipelineRunDialog({
     : 0;
   const failedCount = run ? run.files.filter((file) => file.state === "failed").length : 0;
   const runSettled = run !== null && run.finished;
-  const canStart = selectedPipeline !== null && files.length > 0 && !isRunning;
+  // 时间窗模式只对含 collect-period 的管道生效（design.md §9.4），其余管道 UI 零变化
+  const hasPeriodStep =
+    selectedPipeline?.steps.some((step) => step.type === "collect-period") ?? false;
+  // "YYYY-MM-DD" 字典序即时间序；起止均须为真实日期且开始不晚于结束
+  const periodWindowValid =
+    parseDiaryDate(periodStart) !== null &&
+    parseDiaryDate(periodEnd) !== null &&
+    periodStart <= periodEnd;
+  const canStart =
+    selectedPipeline !== null &&
+    !isRunning &&
+    (hasPeriodStep ? periodWindowValid : files.length > 0);
   const historyCount = runs.length;
+  const activePeriodPreset =
+    (["today", "yesterday", "thisWeek", "lastWeek"] as PeriodWindowPreset[]).find((preset) => {
+      const window = periodWindow(preset, new Date());
+      return window.windowStartDate === periodStart && window.windowEndDate === periodEnd;
+    }) ?? null;
 
   const removeFile = (target: PickedFile) => {
     setFiles((prev) => prev.filter((file) => file.path !== target.path));
   };
 
   const handleStart = () => {
-    if (selectedPipeline === null || files.length === 0 || isRunning) {
+    if (selectedPipeline === null || isRunning) {
+      return;
+    }
+    if (hasPeriodStep) {
+      if (!periodWindowValid) {
+        return;
+      }
+      void runner.start(
+        selectedPipeline,
+        [],
+        { windowStartDate: periodStart, windowEndDate: periodEnd, sources: periodSources },
+      );
+      return;
+    }
+    if (files.length === 0) {
       return;
     }
     void runner.start(selectedPipeline, files.map((file) => file.path));
@@ -361,24 +415,111 @@ export function PipelineRunDialog({
               </p>
             ) : null}
 
-            {/* 文件拖入区 */}
-            <div
-              className={`flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-5 text-center transition-colors ${
-                isDragOver
-                  ? "border-accent bg-accent-soft/40"
-                  : "border-border bg-canvas hover:border-accent/50"
-              }`}
-            >
-              <div className="rounded-full bg-accent-soft p-2.5 text-accent">
-                <UploadIcon size={18} />
+            {/* 文件拖入区 / 时间窗选择（collect-period 管道切换为时间窗模式，design.md §9.4） */}
+            {hasPeriodStep ? (
+              <div className="space-y-2.5 rounded-lg border border-border bg-canvas p-3.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <CalendarIcon size={14} className="shrink-0 text-accent" />
+                  <span className="text-xs font-medium text-fg">时间窗</span>
+                  <div className="ml-auto flex items-center gap-1">
+                    {(
+                      [
+                        ["today", "今天"],
+                        ["yesterday", "昨天"],
+                        ["thisWeek", "本周"],
+                        ["lastWeek", "上周"],
+                      ] as [PeriodWindowPreset, string][]
+                    ).map(([preset, label]) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() => applyPeriodPreset(preset)}
+                        aria-pressed={activePeriodPreset === preset}
+                        className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-40 ${
+                          activePeriodPreset === preset
+                            ? "bg-accent-soft text-accent"
+                            : "text-fg-secondary hover:bg-hover hover:text-fg"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="date"
+                    value={periodStart}
+                    disabled={isRunning}
+                    onChange={(event) => setPeriodStart(event.target.value)}
+                    aria-label="开始日期"
+                    className="rounded-md border border-border bg-elevated px-2 py-1.5 text-xs text-fg focus:border-accent focus:outline-none disabled:opacity-50"
+                  />
+                  <span className="text-xs text-fg-muted">至</span>
+                  <input
+                    type="date"
+                    value={periodEnd}
+                    disabled={isRunning}
+                    onChange={(event) => setPeriodEnd(event.target.value)}
+                    aria-label="结束日期"
+                    className="rounded-md border border-border bg-elevated px-2 py-1.5 text-xs text-fg focus:border-accent focus:outline-none disabled:opacity-50"
+                  />
+                </div>
+                {!periodWindowValid ? (
+                  <p className="text-[11px] text-danger" role="alert">
+                    请选择有效的时间窗（开始日期不能晚于结束日期）
+                  </p>
+                ) : null}
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="shrink-0 text-xs text-fg-secondary">收集来源</span>
+                  {(
+                    [
+                      ["diary", "日记文本"],
+                      ["todos", "已完成待办"],
+                      ["notes", "笔记动态"],
+                    ] as [keyof PeriodSources, string][]
+                  ).map(([source, label]) => (
+                    <label
+                      key={source}
+                      className="flex cursor-pointer items-center gap-1.5 text-xs text-fg-secondary"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={periodSources[source]}
+                        disabled={isRunning}
+                        onChange={(event) =>
+                          setPeriodSources((prev) => ({ ...prev, [source]: event.target.checked }))
+                        }
+                        className="h-3.5 w-3.5 accent-accent"
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+                <p className="text-[11px] text-fg-muted">
+                  运行时把时间窗内的内容作为管道输入（由「收集时段内容」步骤收集），无需选择文件。
+                </p>
               </div>
-              <p className="mt-2 text-xs font-medium text-fg">
-                将 PDF 文件从资源管理器拖入此处（支持多选）
-              </p>
-              <p className="mt-1 text-[11px] text-fg-muted">
-                仅接受 PDF 文件；非 PDF 会被自动跳过
-              </p>
-            </div>
+            ) : (
+              <div
+                className={`flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-5 text-center transition-colors ${
+                  isDragOver
+                    ? "border-accent bg-accent-soft/40"
+                    : "border-border bg-canvas hover:border-accent/50"
+                }`}
+              >
+                <div className="rounded-full bg-accent-soft p-2.5 text-accent">
+                  <UploadIcon size={18} />
+                </div>
+                <p className="mt-2 text-xs font-medium text-fg">
+                  将 PDF 文件从资源管理器拖入此处（支持多选）
+                </p>
+                <p className="mt-1 text-[11px] text-fg-muted">
+                  仅接受 PDF 文件；非 PDF 会被自动跳过
+                </p>
+              </div>
+            )}
 
             {/* 提示条 */}
             {notices.length > 0 ? (
@@ -392,8 +533,8 @@ export function PipelineRunDialog({
               </div>
             ) : null}
 
-            {/* 已选文件列表（运行中隐藏以聚焦进度；结束后可再次编辑并重新发起） */}
-            {files.length > 0 && (run === null || runSettled) ? (
+            {/* 已选文件列表（运行中隐藏以聚焦进度；结束后可再次编辑并重新发起；时间窗模式下隐藏） */}
+            {!hasPeriodStep && files.length > 0 && (run === null || runSettled) ? (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-fg-secondary">已选 {files.length} 个 PDF 文件</span>
@@ -656,9 +797,13 @@ export function PipelineRunDialog({
                 ? describeActiveRun(run)
                 : selectedPipeline === null
                   ? "请先选择管道"
-                  : files.length === 0
-                    ? "请拖入 PDF 文件"
-                    : `准备处理 ${files.length} 个文件`}
+                  : hasPeriodStep
+                    ? periodWindowValid
+                      ? `归纳 ${periodStart} 至 ${periodEnd}`
+                      : "请选择有效时间窗"
+                    : files.length === 0
+                      ? "请拖入 PDF 文件"
+                      : `准备处理 ${files.length} 个文件`}
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -676,7 +821,11 @@ export function PipelineRunDialog({
                   className="inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-1.5 text-xs font-medium text-accent-fg shadow-sm transition-opacity hover:opacity-90 disabled:opacity-40"
                 >
                   <PipelineStepIconLabel pipeline={selectedPipeline} />
-                  <span>开始处理{files.length > 0 ? `（${files.length}）` : ""}</span>
+                  <span>
+                    {hasPeriodStep
+                      ? "开始归纳"
+                      : `开始处理${files.length > 0 ? `（${files.length}）` : ""}`}
+                  </span>
                 </button>
               ) : null}
             </div>
