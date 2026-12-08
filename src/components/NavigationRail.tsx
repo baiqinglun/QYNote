@@ -26,6 +26,7 @@ import {
   PipelineIcon,
   PlusIcon,
   RefreshIcon,
+  ReviewIcon,
   SettingsIcon,
   SketchIcon,
   SparklesIcon,
@@ -714,6 +715,13 @@ export function NavigationRail({
             title="四象限待办清单；左下角日历显示待办色块"
             icon={<TodoIcon size={15} />}
             onClick={() => onSelectSection("todos")}
+          />
+          <NavItem
+            active={activeSection === "review"}
+            label="回顾"
+            title="按创建时间范围与标签翻看旧笔记卡片"
+            icon={<ReviewIcon size={15} />}
+            onClick={() => onSelectSection("review")}
           />
         </div>
 

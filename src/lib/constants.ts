@@ -70,7 +70,8 @@ export type WorkspaceSection =
   | "flowcharts"
   | "sketches"
   | "diary"
-  | "todos";
+  | "todos"
+  | "review";
 
 /** 流程图工作视图双模式（流程图渲染 / 大纲树编辑，同源数据） */
 export type FlowchartMode = "diagram" | "outline";
