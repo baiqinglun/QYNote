@@ -1,7 +1,9 @@
 // drawio iframe embed 协议封装（纯函数 + 类型，无 React 依赖）：
 // - iframe 加载 public/drawio/（scripts/fetch_drawio.py 产物）的 embed 模式；
-// - drawio → 宿主：{event:"init"|"save"|"autosave"|"exit", xml?}（proto=json）；
-// - 宿主 → drawio：{action:"load", xml} / {action:"exit"}（收到 init 后才可 load）；
+// - 协议形态（v32.8.2 app.min.js + 实机 postMessage 实证）：**双向均为 JSON 字符串**
+//   ——drawio → 宿主 postMessage 的是 `JSON.stringify({event:"init"|"save"|"autosave"|"exit", xml?})`，
+//   宿主 → drawio 也必须 postMessage 字符串（裸对象会被 drawio 的 JSON.parse 静默丢弃，
+//   症状即「init 收到但 load 不生效，画布空白」）；
 // - drawio 以 targetOrigin:"*" 广播，宿主必须按 event.source === iframe.contentWindow
 //   过滤（isDrawioFrameMessage）；宿主回发同样用 iframe.contentWindow.postMessage。
 // 另含 .drawio XML 良构预校验（isWellFormedXml，前端版轻校验，语义与后端
@@ -38,21 +40,30 @@ export type DrawioEmbedEvent = DrawioInitEvent | DrawioXmlEvent | DrawioExitEven
 /**
  * 解析 iframe message.data 为 embed 协议事件；不属于本协议的返回 null
  * （宿主只认 init / save / autosave / exit 四种，其余事件忽略）。
+ * drawio 实发的是 JSON 字符串（v32.8.2 实证），裸对象兼容保留。
  */
 export function parseDrawioEmbedEvent(data: unknown): DrawioEmbedEvent | null {
-  if (typeof data !== "object" || data === null) {
+  let record: unknown = data;
+  if (typeof data === "string") {
+    try {
+      record = JSON.parse(data);
+    } catch {
+      return null;
+    }
+  }
+  if (typeof record !== "object" || record === null) {
     return null;
   }
-  const record = data as { event?: unknown; xml?: unknown };
-  switch (record.event) {
+  const obj = record as { event?: unknown; xml?: unknown };
+  switch (obj.event) {
     case "init":
       return { event: "init" };
     case "save":
     case "autosave":
-      return typeof record.xml === "string" ? { event: record.event, xml: record.xml } : null;
+      return typeof obj.xml === "string" ? { event: obj.event, xml: obj.xml } : null;
     case "exit":
-      return typeof record.xml === "string"
-        ? { event: "exit", xml: record.xml }
+      return typeof obj.xml === "string"
+        ? { event: "exit", xml: obj.xml }
         : { event: "exit" };
     default:
       return null;
@@ -84,6 +95,16 @@ export function buildDrawioLoadAction(xml: string): DrawioLoadAction {
 
 export function buildDrawioExitAction(): DrawioExitAction {
   return { action: "exit" };
+}
+
+/**
+ * 宿主 → drawio 的消息必须序列化为 JSON 字符串再 postMessage
+ * （裸对象会被 drawio 侧 JSON.parse 静默丢弃，v32.8.2 实证）。
+ */
+export function encodeDrawioMessage(
+  action: DrawioLoadAction | DrawioExitAction,
+): string {
+  return JSON.stringify(action);
 }
 
 /**

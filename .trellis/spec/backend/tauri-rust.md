@@ -182,6 +182,8 @@ store 层：新建→列表→保存→改名→删除全链路、`-2` 去重、
 - **校验与命令语义的绑定关系要按域裁量**：sketches rename 拒损坏文件是因为必须回写 title 扩展键；drawio 无扩展键、rename 是纯文件迁移，不校验（损坏文件可改名）。
 - **新建空白文档 = `save(fileName:"", title, content:"")`**：空名 → title 派生 + `-2`；空内容 → 服务端落域内最小合法文件（sketches=最小场景，drawio=最小 mxfile）。get 缺失返回 `exists:false` 不报错（diary 语义）。
 - **⚠️ sync 接线欠账**：drawio 域 v1 未接入 sync（manifest.rs 当时属在途任务红线）。新文件域落地时若 sync 可改，必须同步补三处（scan `*.drawio` meta=None / validate 放行前缀 / conflict 副本）+ 各配测试——新域接入 sync 是文件域场景的默认要求，豁免需要明示理由并记录跟进。
+- **drawio embed postMessage 双向均为 JSON 字符串**（v32.8.2 实机实证）：drawio 实发 `JSON.stringify({event:"init"|...})`，宿主回发也必须 stringify——裸对象会被 drawio 侧 JSON.parse 静默丢弃（症状：init 收到但 load 不生效、画布空白）。宿主解析需先 `typeof data === "string"` 分支再 JSON.parse。
+- **裁剪第三方 webapp 时按「运行时引用」而非目录名判断**：drawio 的 `mxgraph/` 目录混有开发源码（`src/`，可删）与运行时布局样式（`css/common.css`，删了编辑器面板全宽堆叠/画布空白且零 console 报错零 404 之外的线索——症状是 0 规则的空 stylesheet）。验证手段：宿主测试页 iframe + 性能条目 + styleSheets 规则数。
 
 ## Scenario: single-file collection domain（todos/todos.json，learned 2026-12-07）
 

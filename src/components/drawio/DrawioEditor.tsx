@@ -14,6 +14,7 @@ import {
   buildDrawioLoadAction,
   createDrawioSaveDebouncer,
   DRAWIO_EMBED_URL,
+  encodeDrawioMessage,
   isDrawioFrameMessage,
   parseDrawioEmbedEvent,
 } from "../../lib/drawioEmbed";
@@ -143,9 +144,10 @@ export function DrawioEditor({
       }
       switch (parsed.event) {
         case "init": {
-          // 编辑器就绪：灌入装载快照（init 前不能 load；autosave=1 见 lib 注释）
+          // 编辑器就绪：灌入装载快照（init 前不能 load；autosave=1 见 lib 注释；
+          // 消息必须为 JSON 字符串，裸对象会被 drawio JSON.parse 静默丢弃）
           frameRef.current?.contentWindow?.postMessage(
-            buildDrawioLoadAction(initialXmlRef.current),
+            encodeDrawioMessage(buildDrawioLoadAction(initialXmlRef.current)),
             "*",
           );
           break;

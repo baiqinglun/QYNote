@@ -71,7 +71,8 @@ PRUNE_PATTERNS = [
     r"^plugins(/|$)",                     # demo/opt-in plugins (embedded app never loads them)
     r"^templates(/|$)",                   # template gallery (~16.5 MB, unused in embed mode)
     r"^shapes(/|$)",                      # dev shape sources (bundled in app.min.js)
-    r"^mxgraph(/|$)",                     # mxGraph explorer page assets (not the editor)
+    r"^mxgraph/src(/|$)",                 # mxGraph dev sources; mxgraph/css common.css is
+                                          # runtime-required (editor layout) — keep the rest
     r"^connect(/|$)",                     # Confluence reader helper
     r"^js/diagramly(/|$)",                # dev app sources (bundled in app.min.js)
     r"^js/grapheditor(/|$)",              # dev grapheditor sources (bundled in app.min.js)
