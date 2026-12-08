@@ -129,3 +129,25 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 5: drawio 卡片预览与元数据
+<!-- trellis-session: v=2 fp=9399f3614342d135 -->
+
+**Date**: 2026-12-08
+**Task**: drawio 卡片预览与元数据
+**Branch**: `main`
+
+### Summary
+
+drawio 列表卡片对齐手绘：保存时经 embed export 协议（实机验证）生成 PNG 缩略图写伴随元数据 <stem>.drawio.meta.json（tags/status/thumb，None 沿用/空串清 thumb/损坏容错），list 扩展字段（thumb 超 64KB 置 None），rename/delete 级联，新命令 drawio_meta_save；卡片 UI 对齐 SketchGridCard（预览/标签胶囊行内编辑/状态徽标 draft-archived 切换），缓存同步即时反映。全量 488 cargo + 39/39 前端 + build 四连绿；6 个新 Rust 单测 + export 协议前端断言。已知局限：多页 mxfile 编辑器页签原生可用但预览仅首页；导入未编辑文件无预览（占位）。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b73459f` | feat: drawio 卡片预览与元数据（标签/状态/命名对齐手绘） |
+
+### Status
+
+[OK] **Completed**
