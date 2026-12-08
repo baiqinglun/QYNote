@@ -8,7 +8,7 @@
 import { useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import type { DrawioDoc } from "../lib/types";
+import type { DrawioDoc, DrawioListItem, DrawioMetaSaveInput, NoteStatus } from "../lib/types";
 
 export const DRAWIOS_QUERY_KEY = ["drawios"] as const;
 
@@ -79,12 +79,37 @@ export function useDrawios() {
     [queryClient],
   );
 
+  /**
+   * 保存伴随元数据（合并语义：未传字段沿用既有值）。列表缓存同步更新对应条目，
+   * 预览/标签/状态即时反映，无需整表失效。
+   */
+  const saveDocMeta = useCallback(
+    async (file: string, patch: { tags?: string[]; status?: NoteStatus; thumb?: string }): Promise<void> => {
+      const input: DrawioMetaSaveInput = { fileName: file, ...patch };
+      await api.drawiosMetaSave(input);
+      queryClient.setQueryData<DrawioListItem[]>(DRAWIOS_QUERY_KEY, (old) =>
+        old?.map((item) =>
+          item.fileName === file
+            ? {
+                ...item,
+                tags: patch.tags ?? item.tags,
+                status: patch.status ?? item.status,
+                thumb: patch.thumb !== undefined ? (patch.thumb === "" ? undefined : patch.thumb) : item.thumb,
+              }
+            : item,
+        ),
+      );
+    },
+    [queryClient],
+  );
+
   return {
     docs: listQuery.data ?? [],
     isListLoading: listQuery.isLoading,
     listError: listQuery.error,
     createDoc,
     saveDoc,
+    saveDocMeta,
     renameDoc,
     deleteDoc,
   };

@@ -11,6 +11,7 @@ import { useCallback, useEffect, useRef } from "react";
 import type { MutableRefObject } from "react";
 import { registerExitFlush } from "../../lib/autoSave";
 import {
+  buildDrawioExportAction,
   buildDrawioLoadAction,
   createDrawioSaveDebouncer,
   DRAWIO_EMBED_URL,
@@ -21,6 +22,8 @@ import {
 
 /** autosave / save → drawio_save 的防抖窗口（与手绘防抖保存同节奏） */
 const SAVE_DEBOUNCE_MS = 800;
+/** 缩略图 export 请求超时（超时放弃本轮，不阻塞任何链路） */
+const THUMB_EXPORT_TIMEOUT_MS = 1500;
 
 interface DrawioEditorProps {
   /** 打开的文件名（key 由调用方按文件名控制，改名即重挂载） */
@@ -31,6 +34,11 @@ interface DrawioEditorProps {
   onSave: (xml: string) => Promise<void>;
   /** drawio 发 exit（退出编辑器）并完成 flush 后回调 */
   onExit: () => void;
+  /**
+   * 缩略图回传：xml 落盘成功后向编辑器请求 export，收到 dataURL 时回调
+   * （宿主写伴随元数据；缺省则完全不请求导出）。
+   */
+  onThumb?: (dataUrl: string) => void;
   /**
    * 实例级 flush 通道（宿主在返回列表前 await，镜像 SketchView flushHandleRef；
    * 缺省时宿主依赖卸载 flush 静默保存）。
@@ -43,6 +51,7 @@ export function DrawioEditor({
   initialXml,
   onSave,
   onExit,
+  onThumb,
   flushHandleRef,
 }: DrawioEditorProps): JSX.Element {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
@@ -61,6 +70,10 @@ export function DrawioEditor({
   useEffect(() => {
     onExitRef.current = onExit;
   }, [onExit]);
+  const onThumbRef = useRef(onThumb);
+  useEffect(() => {
+    onThumbRef.current = onThumb;
+  }, [onThumb]);
 
   /** 持久化一次 xml：基线相同跳过；在途保存完成后串行执行 */
   const persistXml = useCallback((xml: string): Promise<void> => {
@@ -89,13 +102,43 @@ export function DrawioEditor({
   }, []);
 
   const debouncerRef = useRef<ReturnType<typeof createDrawioSaveDebouncer> | null>(null);
+
+  // 缩略图请求：xml 落盘成功后向编辑器请求 export；代数守卫防旧响应错挂，
+  // 超时放弃（xml 已落盘，thumb 只是尽力而为）
+  const thumbRequestRef = useRef<{ token: number; timer: number } | null>(null);
+  const clearThumbRequest = useCallback(() => {
+    const pending = thumbRequestRef.current;
+    if (pending !== null) {
+      window.clearTimeout(pending.timer);
+      thumbRequestRef.current = null;
+    }
+  }, []);
+  const requestThumb = useCallback(() => {
+    if (onThumbRef.current === undefined) {
+      return;
+    }
+    clearThumbRequest();
+    const token = (thumbRequestRef.current?.token ?? 0) + 1;
+    const timer = window.setTimeout(clearThumbRequest, THUMB_EXPORT_TIMEOUT_MS);
+    thumbRequestRef.current = { token, timer };
+    frameRef.current?.contentWindow?.postMessage(
+      encodeDrawioMessage(buildDrawioExportAction("png")),
+      "*",
+    );
+  }, [clearThumbRequest]);
+
   if (debouncerRef.current === null) {
     debouncerRef.current = createDrawioSaveDebouncer(SAVE_DEBOUNCE_MS, (xml) => {
-      void persistXml(xml).catch(() => {
-        // 保存失败：基线未动，后续 autosave / 卸载 flush 会重试
-      });
+      void persistXml(xml)
+        .then(() => requestThumb())
+        .catch(() => {
+          // 保存失败：基线未动，后续 autosave / 卸载 flush 会重试
+        });
     });
   }
+
+  // 卸载：放弃在途缩略图请求（timer 必须清，防卸载后回调）
+  useEffect(() => clearThumbRequest, [clearThumbRequest]);
 
   /** 取出挂起保存并落盘（exit / 卸载 / 窗口关闭共用） */
   const flushPending = useCallback((): Promise<void> => {
@@ -159,6 +202,16 @@ export function DrawioEditor({
         }
         case "exit": {
           void flushPending().then(() => onExitRef.current());
+          break;
+        }
+        case "export": {
+          // 缩略图响应：仅采纳与在途请求同代的响应，过期/无请求一律丢弃
+          const pending = thumbRequestRef.current;
+          if (pending === null || parsed.format !== "png" || typeof parsed.data !== "string" || !parsed.data.startsWith("data:image")) {
+            break;
+          }
+          clearThumbRequest();
+          onThumbRef.current?.(parsed.data);
           break;
         }
       }

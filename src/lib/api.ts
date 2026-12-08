@@ -31,6 +31,7 @@ import {
   type CreateNoteInput,
   type DrawioDeleteResult,
   type DrawioDoc,
+  type DrawioMetaSaveInput,
   type DrawioFileNameResult,
   type DrawioListItem,
   type DrawioSaveInput,
@@ -497,6 +498,10 @@ export const api = {
    */
   drawiosRename(fileName: string, title: string): Promise<DrawioFileNameResult> {
     return call<DrawioFileNameResult>("drawio_rename", { fileName, title });
+  },
+  /** 保存伴随元数据（合并语义：未传字段沿用既有值）。返回最终 fileName */
+  drawiosMetaSave(input: DrawioMetaSaveInput): Promise<DrawioFileNameResult> {
+    return call<DrawioFileNameResult>("drawio_meta_save", { input });
   },
   templatesList(): Promise<NoteTemplate[]> {
     return call<NoteTemplate[]>("templates_list");

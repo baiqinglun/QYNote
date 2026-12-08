@@ -16,7 +16,7 @@ import {
   DRAWIO_EMBED_URL,
   isWellFormedXml,
 } from "../../lib/drawioEmbed";
-import type { DrawioListItem } from "../../lib/types";
+import type { DrawioListItem, NoteStatus } from "../../lib/types";
 import { ConfirmDialog } from "../ConfirmDialog";
 import {
   ArrowLeftIcon,
@@ -145,6 +145,25 @@ export function DrawIOView({
       });
     },
     [dw, onNotice],
+  );
+
+  /** 卡片上的标签 / 状态编辑（伴随元数据合并写，未传字段沿用既有值） */
+  const handleUpdateMeta = useCallback(
+    (file: string, patch: { tags?: string[]; status?: NoteStatus }) => {
+      void dw.saveDocMeta(file, patch).catch(() => {
+        onNotice("保存图表信息失败");
+      });
+    },
+    [dw, onNotice],
+  );
+
+  /** 编辑保存后的缩略图回写（仅 thumb，标签/状态沿用；失败静默——预览下次保存再更新） */
+  const handleEditorThumb = useCallback(
+    (dataUrl: string) => {
+      if (openFile === null) return;
+      void dw.saveDocMeta(openFile, { thumb: dataUrl }).catch(() => {});
+    },
+    [dw.saveDocMeta, openFile],
   );
 
   const handleConfirmDelete = useCallback(() => {
@@ -336,6 +355,7 @@ export function DrawIOView({
                   doc={doc}
                   onOpen={(fileName) => setOpenFile(fileName)}
                   onRename={handleRename}
+                  onUpdateMeta={(patch) => handleUpdateMeta(doc.fileName, patch)}
                   onDelete={setPendingDelete}
                 />
               ))}
@@ -384,6 +404,7 @@ export function DrawIOView({
               fileName={loadedDoc.fileName}
               initialXml={loadedDoc.content}
               onSave={saveXml}
+              onThumb={handleEditorThumb}
               onExit={() => setOpenFile(null)}
               flushHandleRef={editorFlushRef}
             />

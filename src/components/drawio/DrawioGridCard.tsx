@@ -1,33 +1,54 @@
-// 网格 drawio 卡片（照 SketchGridCard 骨架）：无缩略图，中段占位显示文件大小 +
-// 点击提示；右键菜单（打开 / 重命名 / 删除），行内改名与手绘卡片一致。
+// 网格 drawio 卡片（对齐 SketchGridCard）：缩略图预览（伴随元数据 thumb，
+// 未编辑过显示占位）+ 名称 + 标签行（行内添加/移除）+ 状态徽标（draft/archived
+// 点击切换）+ 右键菜单（打开 / 状态 / 管理标签 / 重命名 / 删除）。
 
 import { useEffect, useRef, useState } from "react";
 import { drawioTitleFromFileName } from "../../lib/drawioEmbed";
 import { formatFileSize, formatFullLocalTime, formatRelativeTime } from "../../lib/format";
-import type { DrawioListItem } from "../../lib/types";
-import { DrawioIcon, EditIcon, ExternalLinkIcon, TrashIcon } from "../Icons";
+import type { DrawioListItem, NoteStatus } from "../../lib/types";
+import { useTagStyle } from "../../hooks";
+import {
+  ArchiveIcon,
+  DraftIcon,
+  DrawioIcon,
+  EditIcon,
+  ExternalLinkIcon,
+  TagIcon,
+  TrashIcon,
+} from "../Icons";
+import { TagInput } from "../TagInput";
 
 interface DrawioGridCardProps {
   doc: DrawioListItem;
   onOpen: (fileName: string) => void;
   onRename: (fileName: string, newTitle: string) => void;
+  /** 元数据编辑（标签 / 状态 / 缺省预览占位不依赖此通道） */
+  onUpdateMeta?: (patch: { tags?: string[]; status?: NoteStatus }) => void;
   onDelete: (doc: DrawioListItem) => void;
 }
 
-/** 网格 drawio 卡片：图标 + 名称 + 大小/时间（无缩略图）。 */
+/** 网格 drawio 卡片：缩略图 + 名称 + 标签/状态 + 大小/时间。 */
 export function DrawioGridCard({
   doc,
   onOpen,
   onRename,
+  onUpdateMeta,
   onDelete,
 }: DrawioGridCardProps): JSX.Element {
   const renameInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const tagEditorRef = useRef<HTMLDivElement>(null);
+  const { getTagPillProps } = useTagStyle();
   const displayTitle = drawioTitleFromFileName(doc.fileName);
 
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState(displayTitle);
+  const [editingTags, setEditingTags] = useState(false);
+  const [tagDraft, setTagDraft] = useState("");
+
+  const isArchived = doc.status === "archived";
+  const nextStatus: NoteStatus = isArchived ? "draft" : "archived";
 
   useEffect(() => {
     if (renaming) {
@@ -62,6 +83,27 @@ export function DrawioGridCard({
     };
   }, [menuPos]);
 
+  // 标签编辑态：点击卡片外部即结束编辑（照手绘卡片交互）
+  useEffect(() => {
+    if (!editingTags) {
+      return;
+    }
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        tagEditorRef.current &&
+        event.target instanceof Node &&
+        !tagEditorRef.current.contains(event.target)
+      ) {
+        setEditingTags(false);
+        setTagDraft("");
+      }
+    };
+    window.addEventListener("mousedown", handleOutsideClick);
+    return () => {
+      window.removeEventListener("mousedown", handleOutsideClick);
+    };
+  }, [editingTags]);
+
   const commitRename = () => {
     setRenaming(false);
     const trimmed = titleDraft.trim();
@@ -75,7 +117,7 @@ export function DrawioGridCard({
       role="button"
       tabIndex={0}
       onClick={() => {
-        if (!renaming) {
+        if (!renaming && !editingTags) {
           onOpen(doc.fileName);
         }
       }}
@@ -83,11 +125,11 @@ export function DrawioGridCard({
         event.preventDefault();
         setMenuPos({
           x: Math.min(event.clientX, window.innerWidth - 190),
-          y: Math.min(event.clientY, window.innerHeight - 160),
+          y: Math.min(event.clientY, window.innerHeight - 210),
         });
       }}
       onKeyDown={(event) => {
-        if (!renaming && (event.key === "Enter" || event.key === " ")) {
+        if (!renaming && !editingTags && (event.key === "Enter" || event.key === " ")) {
           event.preventDefault();
           onOpen(doc.fileName);
         }
@@ -105,6 +147,24 @@ export function DrawioGridCard({
             <DrawioIcon size={11} />
           </span>
           <div className="flex min-w-0 items-center gap-1.5">
+            {onUpdateMeta ? (
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onUpdateMeta({ status: nextStatus });
+                }}
+                title={isArchived ? "已归档，点击转为草稿" : "草稿，点击归档"}
+                aria-label={isArchived ? "转为草稿" : "设为已归档"}
+                className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors ${
+                  isArchived
+                    ? "bg-subtle text-fg-secondary hover:bg-hover hover:text-fg"
+                    : "bg-subtle/60 text-fg-muted hover:bg-accent-soft hover:text-accent"
+                }`}
+              >
+                {isArchived ? <ArchiveIcon size={13} /> : <DraftIcon size={13} />}
+              </button>
+            ) : null}
             <span className="truncate text-[11px] text-fg-muted" title={`${formatFileSize(doc.sizeBytes)}`}>
               {formatFileSize(doc.sizeBytes)}
             </span>
@@ -154,16 +214,86 @@ export function DrawioGridCard({
           </h2>
         )}
 
-        {/* 无缩略图：中段提示占位（名称 + 大小/时间已在上方），保持与其他网格卡片一致的高度节奏 */}
+        {/* 内容预览：thumb 有则渲染、无则占位（导入后未编辑过的图） */}
         <div className="relative mt-2 min-h-0 flex-1 max-sm:mx-1.5 flex items-center justify-center overflow-hidden rounded-md border border-border-subtle bg-canvas">
-          <div className="flex flex-col items-center gap-2 text-center">
-            <DrawioIcon size={26} className="text-fg-muted/70" />
-            <span className="rounded bg-elevated/85 px-2 py-1 text-[11px] text-fg-muted">
-              点击进入图表编辑
-            </span>
-          </div>
+          {doc.thumb ? (
+            <img
+              src={doc.thumb}
+              alt={`${displayTitle}图表预览`}
+              draggable={false}
+              className="h-full w-full object-contain"
+            />
+          ) : (
+            <div className="flex flex-col items-center gap-2 text-center">
+              <DrawioIcon size={26} className="text-fg-muted/70" />
+              <span className="rounded bg-elevated/85 px-2 py-1 text-[11px] text-fg-muted">
+                点击进入图表编辑
+              </span>
+            </div>
+          )}
         </div>
       </div>
+
+      {/* 标签栏（支持行内添加/移除，照手绘卡片） */}
+      {editingTags ? (
+        <div
+          ref={tagEditorRef}
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()}
+          className="mt-1.5 max-h-[45%] shrink-0 overflow-y-auto border-t border-border-subtle pt-1.5 sm:mt-3 sm:pt-2.5"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <TagInput
+                tags={doc.tags}
+                onTagsChange={(nextTags) => onUpdateMeta?.({ tags: nextTags })}
+                draft={tagDraft}
+                onDraftChange={setTagDraft}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingTags(false);
+                setTagDraft("");
+              }}
+              className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft"
+            >
+              完成
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="mt-1.5 flex shrink-0 flex-nowrap items-center gap-1 overflow-x-auto border-t border-border-subtle pt-1.5 sm:mt-3 sm:pt-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {doc.tags.map((tag) => {
+            const pill = getTagPillProps(tag, { active: false, interactive: false });
+            return (
+              <span
+                key={tag}
+                style={pill.style}
+                className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${pill.className}`}
+              >
+                #{tag}
+              </span>
+            );
+          })}
+          {onUpdateMeta ? (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                setEditingTags(true);
+              }}
+              title="添加或编辑标签"
+              aria-label="添加或编辑标签"
+              className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-dashed border-border px-1.5 py-0.5 text-[10px] text-fg-muted transition-colors hover:border-accent/50 hover:text-accent"
+            >
+              <TagIcon size={9} />
+              <span>+ 标签</span>
+            </button>
+          ) : null}
+        </div>
+      )}
 
       {menuPos ? (
         <div
@@ -186,6 +316,36 @@ export function DrawioGridCard({
             <ExternalLinkIcon size={13} />
             <span className="truncate">打开图表</span>
           </button>
+          {onUpdateMeta ? (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setMenuPos(null);
+                  onUpdateMeta({ status: nextStatus });
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-fg-secondary transition-colors hover:bg-hover hover:text-fg"
+              >
+                {isArchived ? <DraftIcon size={13} /> : <ArchiveIcon size={13} />}
+                <span className="truncate">{isArchived ? "转为草稿" : "设为已归档"}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setMenuPos(null);
+                  setEditingTags(true);
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-fg-secondary transition-colors hover:bg-hover hover:text-fg"
+              >
+                <TagIcon size={13} />
+                <span className="truncate">管理标签</span>
+              </button>
+            </>
+          ) : null}
           <button
             type="button"
             role="menuitem"

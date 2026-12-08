@@ -35,7 +35,19 @@ export interface DrawioExitEvent {
   xml?: string;
 }
 
-export type DrawioEmbedEvent = DrawioInitEvent | DrawioXmlEvent | DrawioExitEvent;
+/** export 动作的响应（实机实证：data 为 dataURL，如 data:image/png;base64,...） */
+export interface DrawioExportEvent {
+  event: "export";
+  format: string;
+  /** dataURL（导出失败时可能缺省） */
+  data?: string;
+}
+
+export type DrawioEmbedEvent =
+  | DrawioInitEvent
+  | DrawioXmlEvent
+  | DrawioExitEvent
+  | DrawioExportEvent;
 
 /**
  * 解析 iframe message.data 为 embed 协议事件；不属于本协议的返回 null
@@ -54,7 +66,7 @@ export function parseDrawioEmbedEvent(data: unknown): DrawioEmbedEvent | null {
   if (typeof record !== "object" || record === null) {
     return null;
   }
-  const obj = record as { event?: unknown; xml?: unknown };
+  const obj = record as { event?: unknown; xml?: unknown; format?: unknown; data?: unknown };
   switch (obj.event) {
     case "init":
       return { event: "init" };
@@ -65,6 +77,14 @@ export function parseDrawioEmbedEvent(data: unknown): DrawioEmbedEvent | null {
       return typeof obj.xml === "string"
         ? { event: "exit", xml: obj.xml }
         : { event: "exit" };
+    case "export":
+      return typeof obj.format === "string"
+        ? {
+            event: "export",
+            format: obj.format,
+            data: typeof obj.data === "string" ? obj.data : undefined,
+          }
+        : null;
     default:
       return null;
   }
@@ -97,12 +117,22 @@ export function buildDrawioExitAction(): DrawioExitAction {
   return { action: "exit" };
 }
 
+export interface DrawioExportAction {
+  action: "export";
+  format: string;
+}
+
+/** 请求编辑器导出当前图（宿主须在收到 init/load 之后发送；实机验证 format:"png" 返回 dataURL） */
+export function buildDrawioExportAction(format: "png"): DrawioExportAction {
+  return { action: "export", format };
+}
+
 /**
  * 宿主 → drawio 的消息必须序列化为 JSON 字符串再 postMessage
  * （裸对象会被 drawio 侧 JSON.parse 静默丢弃，v32.8.2 实证）。
  */
 export function encodeDrawioMessage(
-  action: DrawioLoadAction | DrawioExitAction,
+  action: DrawioLoadAction | DrawioExitAction | DrawioExportAction,
 ): string {
   return JSON.stringify(action);
 }

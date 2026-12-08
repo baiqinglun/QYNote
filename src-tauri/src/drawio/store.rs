@@ -38,6 +38,7 @@ const RESERVED_NAMES: &[&str] = &[
 // ---------------------------------------------------------------------------
 
 /// 图列表项（轻量：不返回正文，图数据走 `drawio_get`；按 updatedAt 降序）。
+/// tags/status/thumb 来自伴随元数据文件 `<stem>.drawio.meta.json`（无则兜底）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawioMeta {
@@ -46,6 +47,14 @@ pub struct DrawioMeta {
     pub size_bytes: u64,
     /// 文件修改时间（RFC 3339，UTC；取不到为空串）。
     pub updated_at: String,
+    /// 标签（无伴随文件 = 空数组）。
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// 状态：`draft` / `archived`（无伴随文件 = draft）。
+    pub status: String,
+    /// 缩略图 dataURL（从未编辑过或超限为 `None`，序列化时省略）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb: Option<String>,
 }
 
 /// 单张图全文。文件不存在时 `exists = false`、`content` 为空串（不报错）。
@@ -86,6 +95,41 @@ pub struct WriteResult {
 #[serde(rename_all = "camelCase")]
 pub struct DeleteResult {
     pub deleted: bool,
+}
+
+// ---------------------------------------------------------------------------
+// 伴随元数据（`<stem>.drawio.meta.json`；drawio XML 内塞扩展键会被编辑器
+// 保存时丢弃，故标签/状态/缩略图落伴随文件。照 sketches 的缺省沿用语义）
+// ---------------------------------------------------------------------------
+
+/// 允许的状态值（对齐前端 NoteStatus）。
+pub const DRAWIO_STATUSES: &[&str] = &["draft", "archived"];
+const DEFAULT_DRAWIO_STATUS: &str = "draft";
+/// 列表返回 thumb 的上限（超过按 None 返回，防单张异常大图撑爆列表）。
+const MAX_THUMB_BYTES: usize = 64 * 1024;
+
+/// 伴随元数据文件磁盘形态（字段全部可缺省，解析失败视为无文件）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DrawioMetaFile {
+    pub tags: Vec<String>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb: Option<String>,
+}
+
+/// `drawio_meta_save` 入参：`None` 字段沿用伴随文件既有值（`Some(vec![])`
+/// 允许显式清空 tags）；`thumb` 传 dataURL（截断为 `None` 即删除缩略图）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveDrawioMetaInput {
+    pub file_name: String,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub thumb: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -168,6 +212,65 @@ fn drawio_stem(file_name: &std::ffi::OsStr) -> Option<String> {
         return None;
     }
     Some(stem.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// 伴随元数据读写
+// ---------------------------------------------------------------------------
+
+/// 伴随元数据路径：`<dir>/<stem>.drawio.meta.json`。
+fn meta_path(dir: &Path, stem: &str) -> PathBuf {
+    dir.join(format!("{stem}.drawio.meta.json"))
+}
+
+/// 读取伴随元数据；文件不存在或解析失败一律 `None`（容错兜底，不报错）。
+fn read_meta_file(dir: &Path, stem: &str) -> Option<DrawioMetaFile> {
+    let raw = fs::read_to_string(meta_path(dir, stem)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// 原子写伴随元数据（tmp + fsync + replace）。
+fn write_meta_file(dir: &Path, stem: &str, meta: &DrawioMetaFile) -> AppResult<()> {
+    ensure_dir(dir)?;
+    let path = meta_path(dir, stem);
+    let tmp = dir.join(format!("{stem}.drawio.meta.json.tmp"));
+    let payload = serde_json::to_string(meta).map_err(|err| AppError::Storage(err.to_string()))?;
+    files::write_tmp_fsync(&tmp, &payload)?;
+    files::replace_file(&tmp, &path)?;
+    Ok(())
+}
+
+/// 合并 patch 到既有 meta：`None` 沿用、`Some` 覆盖（`Some(vec![])` = 清空 tags）。
+fn merge_meta(existing: Option<DrawioMetaFile>, patch: &SaveDrawioMetaInput) -> DrawioMetaFile {
+    let DrawioMetaFile { mut tags, status, mut thumb } = existing.unwrap_or_default();
+    let mut status = if status.is_empty() {
+        DEFAULT_DRAWIO_STATUS.to_string()
+    } else {
+        status
+    };
+    if let Some(value) = &patch.tags {
+        tags = value.clone();
+    }
+    if let Some(value) = &patch.status {
+        status = value.clone();
+    }
+    if let Some(value) = &patch.thumb {
+        // 空串 = 显式删除缩略图（避免 None 语义被「沿用」占用后无法清除）
+        thumb = if value.is_empty() { None } else { Some(value.clone()) };
+    }
+    DrawioMetaFile { tags, status, thumb }
+}
+
+/// 校验状态值域（对齐前端 NoteStatus）。
+fn validate_status(status: &str) -> AppResult<()> {
+    if DRAWIO_STATUSES.contains(&status) {
+        Ok(())
+    } else {
+        Err(AppError::InvalidInput(format!(
+            "状态只能是 {}（命中「{status}」）",
+            DRAWIO_STATUSES.join(" / ")
+        )))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -517,10 +620,22 @@ pub fn list_drawios(dir: &Path) -> AppResult<Vec<DrawioMeta>> {
             continue;
         };
         let (size_bytes, updated_at) = read_file_stats(&path);
+        let meta = read_meta_file(dir, &stem);
+        // thumb 超限按 None 返回（单张异常大图不撑爆列表）
+        let thumb = meta
+            .as_ref()
+            .and_then(|m| m.thumb.clone())
+            .filter(|data| data.len() <= MAX_THUMB_BYTES);
         out.push(DrawioMeta {
             file_name: stem,
             size_bytes,
             updated_at,
+            tags: meta.as_ref().map(|m| m.tags.clone()).unwrap_or_default(),
+            status: meta
+                .as_ref()
+                .map(|m| m.status.clone())
+                .unwrap_or_else(|| DEFAULT_DRAWIO_STATUS.to_string()),
+            thumb,
         });
     }
     out.sort_by(|a, b| {
@@ -601,16 +716,51 @@ pub fn save_drawio(dir: &Path, input: &SaveDrawioInput) -> AppResult<WriteResult
     Ok(WriteResult { file_name: stem })
 }
 
-/// 删除图；文件不存在返回 `deleted: false`（幂等）。
+/// 删除图；文件不存在返回 `deleted: false`（幂等）。伴随元数据尽力删除
+/// （失败仅日志，不改变主文件删除结果）。
 pub fn delete_drawio(dir: &Path, file_name: &str) -> AppResult<DeleteResult> {
     let stem = sanitize_file_name(file_name)?;
     match fs::remove_file(doc_path(dir, &stem)) {
-        Ok(()) => Ok(DeleteResult { deleted: true }),
+        Ok(()) => {
+            if let Err(err) = fs::remove_file(meta_path(dir, &stem)) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("删除伴随元数据失败（{stem}）: {err}");
+                }
+            }
+            Ok(DeleteResult { deleted: true })
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             Ok(DeleteResult { deleted: false })
         }
         Err(err) => Err(AppError::Io(err)),
     }
+}
+
+/// 保存伴随元数据（合并语义：`None` 沿用既有值，`Some` 覆盖）。
+/// 主文件必须存在，否则 `InvalidInput`。返回最终文件名。
+pub fn save_drawio_meta(dir: &Path, input: &SaveDrawioMetaInput) -> AppResult<WriteResult> {
+    let stem = sanitize_file_name(&input.file_name)?;
+    if !doc_path(dir, &stem).is_file() {
+        return Err(AppError::InvalidInput(format!("绘图文件不存在: {stem}")));
+    }
+    let status = input
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    if let Some(status) = &status {
+        validate_status(status)?;
+    }
+    let patch = SaveDrawioMetaInput {
+        file_name: stem.clone(),
+        tags: input.tags.clone(),
+        status,
+        thumb: input.thumb.clone(),
+    };
+    let merged = merge_meta(read_meta_file(dir, &stem), &patch);
+    write_meta_file(dir, &stem, &merged)?;
+    Ok(WriteResult { file_name: stem })
 }
 
 /// 重命名：读旧文件 → 原样写新文件（冲突自动 `-2`，跳过自身）→ 删旧。
@@ -632,6 +782,14 @@ pub fn rename_drawio(dir: &Path, file_name: &str, new_title: &str) -> AppResult<
 
     let new_stem = unique_file_name(dir, &base, Some(&old_stem));
     write_drawio_raw(dir, &new_stem, &raw)?;
+    // 伴随元数据跟随改名（无则跳过；覆盖新名既有伴随文件——新名此前不存在，
+    // unique_file_name 已保证）
+    let old_meta = meta_path(dir, &old_stem);
+    if old_meta.is_file() {
+        if let Err(err) = fs::rename(&old_meta, meta_path(dir, &new_stem)) {
+            log::warn!("伴随元数据改名失败（{old_stem} → {new_stem}）: {err}");
+        }
+    }
     // 走到这里新旧文件必然不同（大小写改名已在上方按同一文件短路）；
     // NotFound 容忍极端竞态（旧文件已被并发清理）
     if let Err(err) = fs::remove_file(&old_path) {
@@ -1210,5 +1368,159 @@ mod tests {
         assert!(delete_drawio(&dir.path, "改名图").unwrap().deleted);
         assert!(!delete_drawio(&dir.path, "改名图").unwrap().deleted);
         assert!(list_drawios(&dir.path).unwrap().is_empty());
+    }
+
+    // -----------------------------------------------------------------------
+    // 伴随元数据（design：tags/status/thumb 缺省沿用；rename/delete 级联）
+    // -----------------------------------------------------------------------
+
+    fn meta(dir: &Dir, stem: &str) -> (Vec<String>, String, Option<String>) {
+        let items = list_drawios(&dir.path).unwrap();
+        let item = items.iter().find(|m| m.file_name == stem).expect("条目应存在");
+        (item.tags.clone(), item.status.clone(), item.thumb.clone())
+    }
+
+    #[test]
+    fn meta_defaults_without_sidecar() {
+        let dir = temp_dir();
+        save_drawio(
+            &dir.path,
+            &SaveDrawioInput { file_name: String::new(), title: "无元数据".into(), content: sample_mxfile("x") },
+        )
+        .unwrap();
+        assert_eq!(meta(&dir, "无元数据"), (vec![], "draft".into(), None));
+    }
+
+    #[test]
+    fn meta_save_merges_and_persists() {
+        let dir = temp_dir();
+        save_drawio(
+            &dir.path,
+            &SaveDrawioInput { file_name: String::new(), title: "图甲".into(), content: sample_mxfile("x") },
+        )
+        .unwrap();
+        save_drawio_meta(
+            &dir.path,
+            &SaveDrawioMetaInput {
+                file_name: "图甲".into(),
+                tags: Some(vec!["架构".into()]),
+                status: Some("archived".into()),
+                thumb: Some("data:image/png;base64,QUJD".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            meta(&dir, "图甲"),
+            (vec!["架构".to_string()], "archived".into(), Some("data:image/png;base64,QUJD".into()))
+        );
+
+        // None 沿用、Some([]) 清空 tags、Some("") 清空 thumb
+        save_drawio_meta(
+            &dir.path,
+            &SaveDrawioMetaInput { file_name: "图甲".into(), tags: Some(vec![]), status: None, thumb: Some(String::new()) },
+        )
+        .unwrap();
+        assert_eq!(meta(&dir, "图甲"), (vec![], "archived".into(), None));
+    }
+
+    #[test]
+    fn meta_save_rejects_missing_doc_and_bad_status() {
+        let dir = temp_dir();
+        let err = save_drawio_meta(
+            &dir.path,
+            &SaveDrawioMetaInput {
+                file_name: "不存在".into(),
+                tags: Some(vec![]),
+                status: None,
+                thumb: None,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, AppError::InvalidInput(_)), "主文件缺失应 InvalidInput");
+        save_drawio(
+            &dir.path,
+            &SaveDrawioInput { file_name: String::new(), title: "图乙".into(), content: sample_mxfile("x") },
+        )
+        .unwrap();
+        let err = save_drawio_meta(
+            &dir.path,
+            &SaveDrawioMetaInput {
+                file_name: "图乙".into(),
+                tags: None,
+                status: Some("done".into()),
+                thumb: None,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, AppError::InvalidInput(_)), "非法状态应 InvalidInput");
+    }
+
+    #[test]
+    fn meta_corrupt_sidecar_falls_back_to_defaults() {
+        let dir = temp_dir();
+        save_drawio(
+            &dir.path,
+            &SaveDrawioInput { file_name: String::new(), title: "图丙".into(), content: sample_mxfile("x") },
+        )
+        .unwrap();
+        fs::write(
+            meta_path(&dir.path, "图丙"),
+            "{ not valid json",
+        )
+        .unwrap();
+        assert_eq!(meta(&dir, "图丙"), (vec![], "draft".into(), None));
+    }
+
+    #[test]
+    fn meta_thumb_over_limit_returns_none() {
+        let dir = temp_dir();
+        save_drawio(
+            &dir.path,
+            &SaveDrawioInput { file_name: String::new(), title: "大图".into(), content: sample_mxfile("x") },
+        )
+        .unwrap();
+        let huge = format!("data:image/png;base64,{}", "A".repeat(64 * 1024 + 1));
+        save_drawio_meta(
+            &dir.path,
+            &SaveDrawioMetaInput {
+                file_name: "大图".into(),
+                tags: None,
+                status: None,
+                thumb: Some(huge),
+            },
+        )
+        .unwrap();
+        assert_eq!(meta(&dir, "大图").2, None, "超限 thumb 列表返回 None");
+    }
+
+    #[test]
+    fn meta_cascades_with_rename_and_delete() {
+        let dir = temp_dir();
+        save_drawio(
+            &dir.path,
+            &SaveDrawioInput { file_name: String::new(), title: "原图".into(), content: sample_mxfile("x") },
+        )
+        .unwrap();
+        save_drawio_meta(
+            &dir.path,
+            &SaveDrawioMetaInput {
+                file_name: "原图".into(),
+                tags: Some(vec!["标签".into()]),
+                status: Some("archived".into()),
+                thumb: Some("data:image/png;base64,QQ==".into()),
+            },
+        )
+        .unwrap();
+
+        let renamed = rename_drawio(&dir.path, "原图", "新名").unwrap().file_name;
+        assert_eq!(renamed, "新名");
+        assert!(!meta_path(&dir.path, "原图").exists(), "旧伴随文件应迁移");
+        assert_eq!(
+            meta(&dir, "新名"),
+            (vec!["标签".to_string()], "archived".into(), Some("data:image/png;base64,QQ==".into()))
+        );
+
+        delete_drawio(&dir.path, "新名").unwrap();
+        assert!(!meta_path(&dir.path, "新名").exists(), "删除应清掉伴随文件");
     }
 }

@@ -19,11 +19,16 @@
 //!   （文件不存在时 `false`，幂等）
 //! - `drawio_rename` → 入参 `{ fileName, title }`（title = 新图名，内容
 //!   原样保留、不做 XML 校验；目标冲突自动 `-2`）→ 返回 `{ fileName }`
+//! - `drawio_meta_save` → 入参 `{ input: { fileName, tags?, status?,
+//!   thumb? } }`（None 字段沿用伴随文件既有值；status ∈ draft/archived；
+//!   thumb = dataURL）→ 返回 `{ fileName }`；主文件不存在 `InvalidInput`。
+//!   `drawio_list` 列表项由此扩展 tags/status/thumb（thumb 超限或缺省省略）
 
 use tauri::State;
 
 use crate::drawio::store::{
-    self, DeleteResult, DrawioFile, DrawioMeta, SaveDrawioInput, WriteResult,
+    self, DeleteResult, DrawioFile, DrawioMeta, SaveDrawioInput, SaveDrawioMetaInput,
+    WriteResult,
 };
 use crate::error::{AppError, AppResult};
 use crate::storage::library::{LibraryRuntime, LibraryState};
@@ -85,4 +90,14 @@ pub async fn drawio_rename(
 ) -> Result<WriteResult, AppError> {
     let rt = lock_library(&library)?;
     store::rename_drawio(&rt.paths.drawio_dir, &file_name, &title)
+}
+
+/// 保存伴随元数据（合并语义：None 沿用既有值）。返回最终文件名。
+#[tauri::command]
+pub async fn drawio_meta_save(
+    library: State<'_, LibraryState>,
+    input: SaveDrawioMetaInput,
+) -> Result<WriteResult, AppError> {
+    let rt = lock_library(&library)?;
+    store::save_drawio_meta(&rt.paths.drawio_dir, &input)
 }

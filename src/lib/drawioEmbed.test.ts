@@ -1,6 +1,7 @@
 import {
   encodeDrawioMessage,
   buildDrawioExitAction,
+  buildDrawioExportAction,
   buildDrawioLoadAction,
   createDrawioSaveDebouncer,
   drawioTitleFromFileName,
@@ -76,8 +77,20 @@ function assert(condition: boolean, message: string): void {
     "字符串 autosave 应解析并携带 xml",
   );
   assert(
-    parseDrawioEmbedEvent(JSON.stringify({ event: "export" })) === null,
+    parseDrawioEmbedEvent(JSON.stringify({ event: "bogus" })) === null,
     "字符串未知事件应拒绝",
+  );
+  // export 响应（实机形态：{event:"export", format:"png", data:"data:image/png;base64,..."})
+  const exportEvent = parseDrawioEmbedEvent(
+    JSON.stringify({ event: "export", format: "png", data: "data:image/png;base64,QQ==" }),
+  );
+  assert(
+    exportEvent !== null && exportEvent.event === "export" && (exportEvent as { format: string }).format === "png" && (exportEvent as { data?: string }).data === "data:image/png;base64,QQ==",
+    "export 响应应解析 format 与 data",
+  );
+  assert(
+    parseDrawioEmbedEvent(JSON.stringify({ event: "export" })) === null,
+    "export 缺 format 应拒绝",
   );
   assert(parseDrawioEmbedEvent("42") === null, "JSON 数字串应拒绝");
   // 编码侧：宿主 → drawio 必须是 JSON 字符串
@@ -89,6 +102,11 @@ function assert(condition: boolean, message: string): void {
   assert(
     encodeDrawioMessage(buildDrawioExitAction()) === JSON.stringify({ action: "exit" }),
     "exit 编码应为 JSON 字符串",
+  );
+  assert(
+    encodeDrawioMessage(buildDrawioExportAction("png")) ===
+      JSON.stringify({ action: "export", format: "png" }),
+    "export 编码应为 JSON 字符串",
   );
 }
 

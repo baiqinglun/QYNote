@@ -246,6 +246,7 @@ pub fn run() {
             commands::drawio::drawio_save,
             commands::drawio::drawio_delete,
             commands::drawio::drawio_rename,
+            commands::drawio::drawio_meta_save,
             commands::diary::diary_list,
             commands::diary::diary_get,
             commands::diary::diary_save,

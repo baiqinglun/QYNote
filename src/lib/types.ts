@@ -728,11 +728,15 @@ export interface SketchDeleteResult {
 // 文件存于库根 drawio/<名称>.drawio，内容为 mxfile / 裸 mxGraphModel XML。
 // ---------------------------------------------------------------------------
 
-/** drawio_list 返回项（按 updatedAt 降序） */
+/** drawio_list 返回项（按 updatedAt 降序；tags/status/thumb 来自伴随元数据，无则兜底） */
 export interface DrawioListItem {
   fileName: string;
   sizeBytes: number;
   updatedAt: string;
+  tags: string[];
+  status: NoteStatus;
+  /** 缩略图 dataURL（从未编辑过或超限缺省，序列化省略） */
+  thumb?: string;
 }
 
 /** drawio_get 返回：content = 文件原始 XML 全文；文件不存在时 exists=false、content/updatedAt 为空串（不抛错） */
@@ -752,6 +756,17 @@ export interface DrawioSaveInput {
   fileName: string;
   title: string;
   content: string;
+}
+
+/**
+ * drawio_meta_save 入参（None 字段沿用伴随文件既有值，Some([]) 清空 tags）：
+ * thumb 传 dataURL；空串 = 删除缩略图。主文件不存在时后端 InvalidInput。
+ */
+export interface DrawioMetaSaveInput {
+  fileName: string;
+  tags?: string[];
+  status?: NoteStatus;
+  thumb?: string;
 }
 
 /** drawio_save / drawio_rename 返回（最终落盘文件名） */
