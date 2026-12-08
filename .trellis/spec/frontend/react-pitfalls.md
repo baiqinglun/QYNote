@@ -314,6 +314,23 @@ Applies to per-document view hooks (`useFlowcharts` / `useSketches` pattern; doc
 
 ---
 
+## Gotcha: Vite dev SPA fallback breaks "does public/ file exist" probes
+
+**Symptom**: A feature gated on probing `fetch("bundled.html")` and checking `response.ok` reports "ready" in dev even when the bundled asset was never installed, and an iframe pointing at it silently loads the app's own `index.html`.
+
+**Cause**: Vite's dev server has an `htmlFallbackMiddleware` — requests to a missing `*.html` path are rewritten to `/index.html` and return 200. `response.ok` is therefore meaningless for probing bundled HTML entry points in dev (production `tauri.localhost` serves dist statically, where the probe would behave differently — divergent behavior between the two).
+
+**Fix**: Validate the response body for a content marker instead of the status code:
+
+```ts
+const text = await res.text();
+const ready = res.ok && text.includes("draw.io"); // body marker, not status
+```
+
+Learned 2026-12-08 in the drawio offline-bundle integration (`DrawIOView` resource detection).
+
+---
+
 ## Summary: Quick Reference
 
 | Pitfall                       | Symptom                                       | Fix                            |
@@ -326,6 +343,7 @@ Applies to per-document view hooks (`useFlowcharts` / `useSketches` pattern; doc
 | New first-screen domain       | Boot skeleton drops early                     | Join `isInitialLoadSettled`    |
 | Doc cache + rename            | New same-name doc overwritten by stale cache  | `removeQueries` old doc key    |
 | Delete open doc               | Deleted file re-saved by unmount flush        | Instance-level delete channel  |
+| Probe bundled `.html` via `res.ok` | Dev always reports ready (SPA fallback) | Assert a body content marker   |
 
 ---
 

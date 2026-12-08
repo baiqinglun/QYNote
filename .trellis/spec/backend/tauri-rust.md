@@ -176,6 +176,13 @@ store 层：新建→列表→保存→改名→删除全链路、`-2` 去重、
 - **域内子目录子存储**（`diary/templates/`）合法：scan 递归收录、conflict 副本按**更深前缀**留在原子目录（`diary/templates/conflict-<uuid>.md`，先于 `diary/` 分支判断）；主列表命令必须显式排除子目录与非主键文件名（容错跳过，不报错）。
 - 子存储与主键条目分离命名空间：模板重名才走 sanitize + `-2`；条目日期键天然唯一。
 
+### 补充（drawio 变体，learned 2026-12-08）：XML 文件域与校验差异
+
+- **drawio/ 域**（`*.drawio` XML 文本）镜像 sketches 五命令；落盘前校验从「JSON 严格解析」换成 **XML 良构轻校验**（手写扫描器，不为此新增依赖）：唯一根元素、标签配对（区分大小写）、属性引号、实体形状、注释/CDATA/DOCTYPE 闭合；对自定义 DTD 实体刻意宽松——拒写即丢用户数据，且后端不用 XML 解析器执行内容，无 XXE 面。
+- **校验与命令语义的绑定关系要按域裁量**：sketches rename 拒损坏文件是因为必须回写 title 扩展键；drawio 无扩展键、rename 是纯文件迁移，不校验（损坏文件可改名）。
+- **新建空白文档 = `save(fileName:"", title, content:"")`**：空名 → title 派生 + `-2`；空内容 → 服务端落域内最小合法文件（sketches=最小场景，drawio=最小 mxfile）。get 缺失返回 `exists:false` 不报错（diary 语义）。
+- **⚠️ sync 接线欠账**：drawio 域 v1 未接入 sync（manifest.rs 当时属在途任务红线）。新文件域落地时若 sync 可改，必须同步补三处（scan `*.drawio` meta=None / validate 放行前缀 / conflict 副本）+ 各配测试——新域接入 sync 是文件域场景的默认要求，豁免需要明示理由并记录跟进。
+
 ## Scenario: single-file collection domain（todos/todos.json，learned 2026-12-07）
 
 ### 1. Scope / Trigger
