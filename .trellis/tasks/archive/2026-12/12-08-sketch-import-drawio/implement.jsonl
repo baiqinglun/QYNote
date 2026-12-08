@@ -1,0 +1,6 @@
+{"file": ".trellis/tasks/12-08-sketch-import-drawio/research.md", "reason": "7 题代码事实与坑（public/ 落点、SW 剥离、sync 枚举、scene 同构透传）"}
+{"file": ".trellis/spec/backend/tauri-rust.md", "reason": "命令层与文件域场景规范（sketches 七命令样例）"}
+{"file": ".trellis/spec/backend/database.md", "reason": "迁移断言同步提醒（本任务无迁移，防误触）"}
+{"file": ".trellis/spec/frontend/react-pitfalls.md", "reason": "React hooks/事件监听防坑"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "类型与导入规范"}
+{"file": ".trellis/spec/frontend/components.md", "reason": "组件与空态规范"}
