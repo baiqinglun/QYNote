@@ -19,6 +19,7 @@ import { syntaxTree } from "@codemirror/language";
 import { api } from "../../lib/api";
 import { languages } from "@codemirror/language-data";
 import { cmEditorTheme } from "./cmTheme";
+import { cmLinkKeymap } from "./cmLinkKeymap";
 import { cmListKeymap } from "./cmListCommands";
 import { cmLivePreview, mdHighlightExtension } from "./cmDecorations";
 import { cmTableAtomicRanges, cmTablePreview } from "./cmTablePreview";
@@ -348,6 +349,8 @@ export function CmEditor(props: CmEditorProps): JSX.Element {
         cmListKeymap,
         cmPreviewCursorNavigation,
         cmFootnoteFooter,
+        // Ctrl+K：选中文字包 [文字](剪贴板链接)，先于 defaultKeymap 生效
+        cmLinkKeymap,
         keymap.of(defaultKeymap),
         keymap.of(historyKeymap),
         EditorView.lineWrapping,
