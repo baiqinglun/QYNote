@@ -88,6 +88,12 @@ export {
 } from "./useSketches";
 export type { SketchScene, UseSketchesListReturn, UseSketchesReturn } from "./useSketches";
 export {
+  useDrawios,
+  useDrawioDoc,
+  DRAWIOS_QUERY_KEY,
+} from "./useDrawios";
+export type { UseDrawiosReturn } from "./useDrawios";
+export {
   useTemplates,
   useUpsertTemplate,
   useDeleteTemplate,

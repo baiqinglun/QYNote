@@ -724,6 +724,47 @@ export interface SketchDeleteResult {
 }
 
 // ---------------------------------------------------------------------------
+// drawio 图表（drawio 域：纯文件 IO，camelCase 契约见任务 design.md §1）：
+// 文件存于库根 drawio/<名称>.drawio，内容为 mxfile / 裸 mxGraphModel XML。
+// ---------------------------------------------------------------------------
+
+/** drawio_list 返回项（按 updatedAt 降序） */
+export interface DrawioListItem {
+  fileName: string;
+  sizeBytes: number;
+  updatedAt: string;
+}
+
+/** drawio_get 返回：content = 文件原始 XML 全文；文件不存在时 exists=false、content/updatedAt 为空串（不抛错） */
+export interface DrawioDoc {
+  fileName: string;
+  exists: boolean;
+  content: string;
+  updatedAt: string;
+}
+
+/**
+ * drawio_save 入参（三字段均可缺省语义见 commands/drawio.rs）：
+ * fileName 非空 = 原名覆盖；空 = 按 title 派生 + 自动 -2 去重；
+ * content 空串 = 服务端落最小空白 mxfile（新建空白图）；非空必须过 XML 良构校验。
+ */
+export interface DrawioSaveInput {
+  fileName: string;
+  title: string;
+  content: string;
+}
+
+/** drawio_save / drawio_rename 返回（最终落盘文件名） */
+export interface DrawioFileNameResult {
+  fileName: string;
+}
+
+/** drawio_delete 返回（幂等） */
+export interface DrawioDeleteResult {
+  deleted: boolean;
+}
+
+// ---------------------------------------------------------------------------
 // 笔记模板（templates 域：纯文件 IO，camelCase 契约见任务 design.md §3）：
 // 文件存于库根 templates/<模板名>.md，frontmatter 携带 kind/tags，正文即初始内容。
 // ---------------------------------------------------------------------------

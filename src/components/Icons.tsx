@@ -720,6 +720,17 @@ export function SketchIcon(props: IconProps): JSX.Element {
   );
 }
 
+/** DrawIO 图表：判定菱形经连接线指向矩形节点（drawio 域导航入口）。 */
+export function DrawioIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <path d="M12 2.5l4.25 4.25L12 11 7.75 6.75 12 2.5z" />
+      <path d="M12 11v5" />
+      <rect x="8.5" y="16" width="7" height="5.5" rx="1.5" />
+    </Svg>
+  );
+}
+
 /** 选择模式：箭头光标（画布白板四模式之「选择」）。 */
 export function MousePointer2Icon(props: IconProps): JSX.Element {
   return (

@@ -3,6 +3,7 @@
 pub mod ai;
 pub mod canvas;
 pub mod diary;
+pub mod drawio;
 pub mod excallibs;
 pub mod filters;
 pub mod flowcharts;

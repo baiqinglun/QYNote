@@ -13,12 +13,15 @@
 
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MutableRefObject } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 // 0.18 的 ESM 产物不会自动注入样式，必须显式引入包样式表（exports "./index.css"，
 // dev→dist/dev、prod→dist/prod），否则编辑器 UI（工具条/形状面板/岛屿）塌成无样式 HTML。
 import "@excalidraw/excalidraw/index.css";
 import type { ExcalidrawInitialDataState, ExcalidrawImperativeAPI, NormalizedZoomValue } from "@excalidraw/excalidraw/types";
-import { useSketches, parseSketchScene } from "../hooks";
+import { useSketches, parseSketchScene, composeSketchJson, SKETCHES_QUERY_KEY } from "../hooks";
 import { loadSketchViewport, saveSketchViewport, type SketchViewport } from "../lib/sketchViewportStorage";
+import { parseExcalidrawImport, titleFromExcalidrawFileName } from "../lib/excalidrawImport";
+import { api } from "../lib/api";
 import type { ThemeMode } from "../hooks/useTheme";
 import { STATUS_LABELS } from "../lib/constants";
 import {
@@ -28,6 +31,7 @@ import {
   PanelLeftIcon,
   SketchIcon,
   SpinnerIcon,
+  UploadIcon,
 } from "./Icons";
 import { TagInput } from "./TagInput";
 import type { LibraryItem } from "./ExcalidrawLibraryPanel";
@@ -63,6 +67,10 @@ interface SketchViewProps {
    */
   deleteHandleRef: MutableRefObject<((file: string) => Promise<boolean>) | null>;
   flushHandleRef: MutableRefObject<(() => Promise<void>) | null>;
+  /** 打开另一张手绘（导入 .excalidraw 新建后跳转，走既有 openSketch 页签链路） */
+  onOpenFile: (fileName: string) => void;
+  /** 瞬态提示通道（导入失败等，App 层右下角 notice） */
+  onNotice: (message: string) => void;
 }
 
 export function SketchView({
@@ -73,8 +81,11 @@ export function SketchView({
   theme,
   deleteHandleRef,
   flushHandleRef,
+  onOpenFile,
+  onNotice,
 }: SketchViewProps): JSX.Element {
   const sk = useSketches(fileName);
+  const queryClient = useQueryClient();
   useEffect(() => {
     flushHandleRef.current = sk.flush;
     return () => { flushHandleRef.current = null; };
@@ -236,6 +247,47 @@ export function SketchView({
     void sk.flush().then(onBackToList).catch(() => {});
   };
 
+  // ---------------------------------------------------------------------------
+  // 导入 .excalidraw（PRD R1：导入即新建，不覆盖当前画布）：
+  // 前端结构预检（JSON + elements 数组）→ composeSketchJson 组项目格式 →
+  // sketches_save（fileName 空 = 按标题派生 + -2 去重）→ 失效列表 → 打开新画布。
+  // 校验失败走 notice 且不落盘，绝不产生半成品文件。
+  // ---------------------------------------------------------------------------
+  const [isImporting, setIsImporting] = useState(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const handleImportFile = useCallback(
+    (file: File) => {
+      if (isImporting) return;
+      setIsImporting(true);
+      void (async () => {
+        const text = await file.text();
+        const result = parseExcalidrawImport(text);
+        if (!result.ok) {
+          onNotice(`导入失败：「${file.name}」${result.message}`);
+          return;
+        }
+        const title = titleFromExcalidrawFileName(file.name);
+        const content = composeSketchJson(result.scene, title, [], "draft");
+        const created = await api.sketchesSave({
+          fileName: "",
+          title,
+          content,
+          tags: [],
+          status: "draft",
+        });
+        await queryClient.invalidateQueries({ queryKey: SKETCHES_QUERY_KEY, exact: true });
+        onOpenFile(created.fileName);
+      })()
+        .catch(() => {
+          onNotice(`导入失败：「${file.name}」读取或保存出错`);
+        })
+        .finally(() => {
+          setIsImporting(false);
+        });
+    },
+    [isImporting, onNotice, onOpenFile, queryClient],
+  );
+
   return (
     <section className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-canvas">
       {/* 顶栏（对齐 CanvasToolbar 形态）：折叠导航栏 + 返回 + 标题 + 保存状态 */}
@@ -265,7 +317,17 @@ export function SketchView({
         >
           {displayTitle}
         </h1>
-        <button type="button" onClick={() => setLibraryOpen(!libraryOpen)} aria-pressed={libraryOpen} className="ml-auto rounded border border-border px-2 py-1 text-xs hover:bg-hover">素材库</button>
+        <button
+          type="button"
+          onClick={() => importInputRef.current?.click()}
+          disabled={isImporting}
+          title="导入 .excalidraw 场景文件（导入即新建一张手绘）"
+          className="ml-auto inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-hover disabled:opacity-50"
+        >
+          {isImporting ? <SpinnerIcon size={12} /> : <UploadIcon size={12} />}
+          <span>导入</span>
+        </button>
+        <button type="button" onClick={() => setLibraryOpen(!libraryOpen)} aria-pressed={libraryOpen} className="rounded border border-border px-2 py-1 text-xs hover:bg-hover">素材库</button>
         {sk.isSaving ? (
           <span className="shrink-0 text-[11px] text-fg-muted">保存中…</span>
         ) : null}
@@ -278,6 +340,20 @@ export function SketchView({
             保存失败
           </span>
         ) : null}
+        {/* 隐藏的 .excalidraw 导入入口（ImportNotesDialog 先例：input[type=file] 前端直读） */}
+        <input
+          ref={importInputRef}
+          type="file"
+          accept=".excalidraw"
+          className="hidden"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file !== undefined) {
+              handleImportFile(file);
+            }
+          }}
+        />
       </header>
 
       {/* 元数据栏（对齐 CanvasView）：状态切换 + 公用标签编辑器 */}

@@ -69,6 +69,7 @@ export type WorkspaceSection =
   | "pipelines"
   | "flowcharts"
   | "sketches"
+  | "drawio"
   | "diary"
   | "todos"
   | "review";

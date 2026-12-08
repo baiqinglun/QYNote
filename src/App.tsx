@@ -64,6 +64,7 @@ import { matchesShortcut } from "./hooks/useShortcuts";
 const CanvasView = lazy(() => import("./components/CanvasView").then((module) => ({ default: module.CanvasView })));
 const AiPanel = lazy(() => import("./components/AiPanel").then((module) => ({ default: module.AiPanel })));
 const DiaryView = lazy(() => import("./components/diary/DiaryView").then((module) => ({ default: module.DiaryView })));
+const DrawIOView = lazy(() => import("./components/drawio/DrawIOView").then((module) => ({ default: module.DrawIOView })));
 const FlowchartView = lazy(() => import("./components/FlowchartView").then((module) => ({ default: module.FlowchartView })));
 const NoteEditorContainer = lazy(() => import("./components/NoteEditor").then((module) => ({ default: module.NoteEditorContainer })));
 const PipelinesView = lazy(() => import("./components/pipeline/PipelinesView").then((module) => ({ default: module.PipelinesView })));
@@ -1312,6 +1313,8 @@ function App(): JSX.Element {
                 }}
                 theme={theme}
                 deleteHandleRef={sketchDeleteHandleRef}
+                onOpenFile={(file) => requestAction({ type: "openSketch", fileName: file })}
+                onNotice={showNotice}
               />
             ) : activeSection === "diary" ? (
               /* 日记视图：一天一篇，防抖自动保存；focusDate 为日历外部定位（外部优先） */
@@ -1332,6 +1335,15 @@ function App(): JSX.Element {
                 isFocusMode={isFocusMode}
                 onToggleFocusMode={toggleNavigation}
                 onOpenNote={(id) => requestAction({ type: "select", id })}
+              />
+            ) : activeSection === "drawio" ? (
+              /* DrawIO 视图：列表/编辑/资源缺失引导状态机在视图内部（编辑态保存
+                 走 800ms 防抖 + 卸载 flush + 退出保存注册表，静默无弹窗）；
+                 导入失败 / 改名失败走 App notice 通道 */
+              <DrawIOView
+                isFocusMode={isFocusMode}
+                onToggleFocusMode={toggleNavigation}
+                onNotice={showNotice}
               />
             ) : selectedId === null ? (
               <NoteGridView

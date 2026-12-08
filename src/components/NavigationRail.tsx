@@ -17,6 +17,7 @@ import {
   CopyIcon,
   DiagramIcon,
   DiaryIcon,
+  DrawioIcon,
   DocumentIcon,
   EditIcon,
   FilterIcon,
@@ -657,6 +658,13 @@ export function NavigationRail({
             icon={<SketchIcon size={15} />}
             onClick={() => onKindFilter("sketch")}
             onCreate={onCreateSketch}
+          />
+          <NavItem
+            active={activeSection === "drawio"}
+            label="DrawIO"
+            title="离线 drawio 图表：新建空白图或导入 .drawio 文件编辑"
+            icon={<DrawioIcon size={15} />}
+            onClick={() => onSelectSection("drawio")}
           />
           <NavItem
             active={isDirectNoteView && kindFilter === "flowchart"}

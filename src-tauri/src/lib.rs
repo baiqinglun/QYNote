@@ -4,6 +4,7 @@ mod ai;
 mod canvas;
 mod commands;
 mod diary;
+mod drawio;
 mod error;
 mod excallibs;
 mod flowcharts;
@@ -65,6 +66,10 @@ pub fn run() {
             // 待办目录惰性初始化（失败不阻断启动）
             if let Err(err) = todos::store::ensure_dir(&runtime.paths.todos_dir) {
                 log::warn!("初始化待办目录失败（已忽略）: {err}");
+            }
+            // DrawIO 图目录惰性初始化（失败不阻断启动）
+            if let Err(err) = drawio::store::ensure_dir(&runtime.paths.drawio_dir) {
+                log::warn!("初始化 DrawIO 目录失败（已忽略）: {err}");
             }
             // 旧格式网页资源自愈（V1 过渡期 `web-<uuid>` 无载体文件行 → 补 `<id>.web`；失败不阻断启动）
             match resources::service::heal_legacy_web_resources(
@@ -236,6 +241,11 @@ pub fn run() {
             commands::sketches::sketches_delete,
             commands::sketches::sketches_rename,
             commands::sketches::sketches_update_meta,
+            commands::drawio::drawio_list,
+            commands::drawio::drawio_get,
+            commands::drawio::drawio_save,
+            commands::drawio::drawio_delete,
+            commands::drawio::drawio_rename,
             commands::diary::diary_list,
             commands::diary::diary_get,
             commands::diary::diary_save,

@@ -29,6 +29,11 @@ import {
   type CanvasStrokesGetInput,
   type CanvasUpsertItemsInput,
   type CreateNoteInput,
+  type DrawioDeleteResult,
+  type DrawioDoc,
+  type DrawioFileNameResult,
+  type DrawioListItem,
+  type DrawioSaveInput,
   type DiaryDeleteResult,
   type DiaryEntry,
   type DiaryEntryMeta,
@@ -471,6 +476,27 @@ export const api = {
       tags: patch.tags,
       status: patch.status,
     });
+  },
+  drawiosList(): Promise<DrawioListItem[]> {
+    return call<DrawioListItem[]>("drawio_list");
+  },
+  /** 返回文件原始 mxfile XML 全文；不存在返回 exists=false（不抛错，照 diary_get 先例） */
+  drawiosGet(fileName: string): Promise<DrawioDoc> {
+    return call<DrawioDoc>("drawio_get", { fileName });
+  },
+  /** 后端入参为嵌套 `{ input }`（契约见 commands/drawio.rs）；fileName 空 = 按标题派生 + -2 去重；content 空 = 服务端落空白 mxfile。返回最终落盘名 */
+  drawiosSave(input: DrawioSaveInput): Promise<DrawioFileNameResult> {
+    return call<DrawioFileNameResult>("drawio_save", { input });
+  },
+  drawiosDelete(fileName: string): Promise<DrawioDeleteResult> {
+    return call<DrawioDeleteResult>("drawio_delete", { fileName });
+  },
+  /**
+   * 改名走后端独立 `drawio_rename`：按新标题派生文件名（非法字符过滤 + -2 去重），
+   * XML 内容不动。返回最终 fileName。
+   */
+  drawiosRename(fileName: string, title: string): Promise<DrawioFileNameResult> {
+    return call<DrawioFileNameResult>("drawio_rename", { fileName, title });
   },
   templatesList(): Promise<NoteTemplate[]> {
     return call<NoteTemplate[]>("templates_list");

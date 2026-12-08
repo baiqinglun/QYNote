@@ -8,6 +8,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
+    "setup:drawio": "python -I scripts/fetch_drawio.py",
     "test:frontend": "node scripts/test-frontend.mjs"
   },
   "dependencies": {

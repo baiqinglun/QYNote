@@ -18,8 +18,8 @@ const DEFAULT_FOLDER_NAME: &str = "QYNote";
 
 /// 库目录布局：root 下 `notes/` 正文目录、`resources/` 资料库目录、
 /// `ai-memory/` AI 记忆目录、`flowcharts/` 流程图目录、`templates/` 笔记模板
-/// 目录、`sketches/` 手绘白板目录、`diary/` 日记目录、`todos/` 待办目录
-/// 与 `qynote.db`。
+/// 目录、`sketches/` 手绘白板目录、`diary/` 日记目录、`todos/` 待办目录、
+/// `drawio/` DrawIO 图目录与 `qynote.db`。
 #[derive(Clone, Debug)]
 pub struct LibraryPaths {
     pub root: PathBuf,
@@ -31,6 +31,7 @@ pub struct LibraryPaths {
     pub sketches_dir: PathBuf,
     pub diary_dir: PathBuf,
     pub todos_dir: PathBuf,
+    pub drawio_dir: PathBuf,
     pub db_path: PathBuf,
 }
 
@@ -44,6 +45,7 @@ impl LibraryPaths {
         let sketches_dir = root.join("sketches");
         let diary_dir = root.join("diary");
         let todos_dir = root.join("todos");
+        let drawio_dir = root.join("drawio");
         let db_path = root.join("qynote.db");
         Self {
             root,
@@ -55,6 +57,7 @@ impl LibraryPaths {
             sketches_dir,
             diary_dir,
             todos_dir,
+            drawio_dir,
             db_path,
         }
     }
@@ -706,6 +709,8 @@ mod tests {
         .unwrap();
         fs::create_dir_all(&rt.paths.todos_dir).unwrap();
         fs::write(rt.paths.todos_dir.join("todos.json"), r#"[{"id":"11111111-2222-4333-8444-555555555555","title":"待办正文","done":false,"type":"normal","date":null,"createdAt":1,"updatedAt":1}]"#).unwrap();
+        fs::create_dir_all(&rt.paths.drawio_dir).unwrap();
+        fs::write(rt.paths.drawio_dir.join("d1.drawio"), "<mxfile/>").unwrap();
         fs::create_dir_all(old_root.join("custom-dir")).unwrap();
         fs::write(old_root.join("custom-dir").join("hello.txt"), "custom-data").unwrap();
 
@@ -757,6 +762,10 @@ mod tests {
             fs::read_to_string(new_root.join("todos").join("todos.json")).unwrap(),
             r#"[{"id":"11111111-2222-4333-8444-555555555555","title":"待办正文","done":false,"type":"normal","date":null,"createdAt":1,"updatedAt":1}]"#
         );
+        assert_eq!(
+            fs::read_to_string(new_root.join("drawio").join("d1.drawio")).unwrap(),
+            "<mxfile/>"
+        );
 
         // 旧目录内已迁移的文件、数据库与空目录均已清理
         for removed in [
@@ -771,6 +780,7 @@ mod tests {
             "sketches",
             "diary",
             "todos",
+            "drawio",
             "custom-dir",
         ] {
             assert!(
