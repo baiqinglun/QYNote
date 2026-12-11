@@ -1,9 +1,11 @@
 // 网格 drawio 卡片（对齐 SketchGridCard）：缩略图预览（伴随元数据 thumb，
-// 未编辑过显示占位）+ 名称 + 标签行（行内添加/移除）+ 状态徽标（draft/archived
-// 点击切换）+ 右键菜单（打开 / 状态 / 管理标签 / 重命名 / 删除）。
+// 未编辑过显示占位）+ 名称 + 标签行（行内添加/移除，胶囊可点击筛选）+
+// 状态徽标（draft/archived 点击切换）+ 右键菜单（打开 / 状态 / 管理标签 /
+// 重命名 / 删除）。density 控制紧凑档字号与内边距（统一网格双密度）。
 
 import { useEffect, useRef, useState } from "react";
 import { drawioTitleFromFileName } from "../../lib/drawioEmbed";
+import { type GridDensity } from "../../lib/constants";
 import { formatFileSize, formatFullLocalTime, formatRelativeTime } from "../../lib/format";
 import type { DrawioListItem, NoteStatus } from "../../lib/types";
 import { useTagStyle } from "../../hooks";
@@ -20,9 +22,13 @@ import { TagInput } from "../TagInput";
 
 interface DrawioGridCardProps {
   doc: DrawioListItem;
+  density?: GridDensity;
+  /** 标签胶囊点击筛选（统一网格传入；缺省 = 胶囊纯展示） */
+  selectedTag?: string | null;
+  onToggleTag?: (tag: string) => void;
   onOpen: (fileName: string) => void;
   onRename: (fileName: string, newTitle: string) => void;
-  /** 元数据编辑（标签 / 状态 / 缺省预览占位不依赖此通道） */
+  /** 元数据编辑（标签 / 状态；缺省 = 无编辑入口的纯展示卡片） */
   onUpdateMeta?: (patch: { tags?: string[]; status?: NoteStatus }) => void;
   onDelete: (doc: DrawioListItem) => void;
 }
@@ -30,11 +36,15 @@ interface DrawioGridCardProps {
 /** 网格 drawio 卡片：缩略图 + 名称 + 标签/状态 + 大小/时间。 */
 export function DrawioGridCard({
   doc,
+  density = "comfortable",
+  selectedTag = null,
+  onToggleTag,
   onOpen,
   onRename,
   onUpdateMeta,
   onDelete,
 }: DrawioGridCardProps): JSX.Element {
+  const isCompact = density === "compact";
   const renameInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const tagEditorRef = useRef<HTMLDivElement>(null);
@@ -134,7 +144,9 @@ export function DrawioGridCard({
           onOpen(doc.fileName);
         }
       }}
-      className="workspace-grid-card group flex aspect-[5/4] min-h-0 min-w-0 cursor-pointer flex-col rounded-lg max-sm:aspect-square border border-border bg-elevated p-3 text-left shadow-sm hover:border-accent/50 hover:shadow-md sm:p-4"
+      className={`workspace-grid-card group flex aspect-[5/4] min-h-0 min-w-0 cursor-pointer flex-col rounded-lg max-sm:aspect-square border border-border bg-elevated text-left shadow-sm hover:border-accent/50 hover:shadow-md ${
+        isCompact ? "p-2 sm:p-3.5" : "p-3 sm:p-4"
+      }`}
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <div className="flex shrink-0 items-center justify-between gap-1.5">
@@ -207,7 +219,9 @@ export function DrawioGridCard({
           />
         ) : (
           <h2
-            className="mt-1.5 shrink-0 line-clamp-1 font-semibold leading-snug text-fg group-hover:text-accent sm:mt-2.5"
+            className={`mt-1.5 shrink-0 line-clamp-1 font-semibold leading-snug text-fg group-hover:text-accent sm:mt-2.5 ${
+              isCompact ? "text-[13px]" : "text-sm"
+            }`}
             title={displayTitle}
           >
             {displayTitle}
@@ -266,15 +280,30 @@ export function DrawioGridCard({
       ) : (
         <div className="mt-1.5 flex shrink-0 flex-nowrap items-center gap-1 overflow-x-auto border-t border-border-subtle pt-1.5 sm:mt-3 sm:pt-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {doc.tags.map((tag) => {
-            const pill = getTagPillProps(tag, { active: false, interactive: false });
-            return (
+            const active = selectedTag === tag;
+            const interactive = onToggleTag !== undefined;
+            const pill = getTagPillProps(tag, { active, interactive });
+            const pillInner = (
               <span
-                key={tag}
                 style={pill.style}
                 className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${pill.className}`}
               >
                 #{tag}
               </span>
+            );
+            return interactive ? (
+              <button
+                key={tag}
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onToggleTag?.(tag);
+                }}
+              >
+                {pillInner}
+              </button>
+            ) : (
+              <span key={tag}>{pillInner}</span>
             );
           })}
           {onUpdateMeta ? (

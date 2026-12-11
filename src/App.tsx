@@ -33,6 +33,7 @@ import {
   usePipelines,
   usePipelineRunner,
   useSchedulerListener,
+  useDrawios,
   useTheme,
   useExitSave,
   useZoteroImportListener,
@@ -57,7 +58,14 @@ import type {
 import type { ImportKindMode } from "./lib/importParser";
 import type { PdfCaptureResult } from "./lib/pdfjs";
 import { createDefaultTableDocument, serializeTableDocument } from "./lib/tableDoc";
-import type { FlowchartListItem, NoteKind, NoteSummary, ResourceItem, SketchListItem } from "./lib/types";
+import type {
+  DrawioListItem,
+  FlowchartListItem,
+  NoteKind,
+  NoteSummary,
+  ResourceItem,
+  SketchListItem,
+} from "./lib/types";
 import { closeDocumentTabs, documentTabKey, openDocumentTab, WORKSPACE_TAB, type DocumentTab } from "./lib/workspaceTabs";
 import { matchesShortcut } from "./hooks/useShortcuts";
 
@@ -111,6 +119,9 @@ function App(): JSX.Element {
   const canvasesStore = useCanvases();
   const flowchartsStore = useFlowchartsList();
   const sketchesStore = useSketchesList();
+  const drawiosStore = useDrawios();
+  /** 统一网格打开指定 drawio 图的一次性焦点（DrawIOView 消费后回调清空） */
+  const [drawioFocusFile, setDrawioFocusFile] = useState<string | null>(null);
   const templatesQuery = useTemplates();
   const tagsQuery = useTagsWithCount();
   const pipelinesQuery = usePipelines();
@@ -974,6 +985,51 @@ function App(): JSX.Element {
     setOpenedSketchFile((current) => current === oldFile ? nextFile : current);
   }, []);
 
+  const handleSelectDrawio = useCallback(
+    (fileName: string) => {
+      requestAction({ type: "switchSection", section: "drawio" });
+      setDrawioFocusFile(fileName);
+    },
+    [requestAction],
+  );
+
+  const handleCreateDrawio = useCallback(() => {
+    const title = `图表 ${drawiosStore.docs.length + 1}`;
+    void drawiosStore
+      .createDoc(title, "")
+      .then((fileName) => {
+        requestAction({ type: "switchSection", section: "drawio" });
+        setDrawioFocusFile(fileName);
+      })
+      .catch(() => {
+        // 新建失败静默：列表不变，用户可重试
+      });
+  }, [drawiosStore, requestAction]);
+
+  const handleRenameDrawio = useCallback(
+    (fileName: string, newTitle: string) => {
+      void drawiosStore.renameDoc(fileName, newTitle).catch(() => {
+        // 改名失败静默：列表保持原名
+      });
+    },
+    [drawiosStore],
+  );
+
+  const handleUpdateDrawioMeta = useCallback(
+    (fileName: string, patch: { tags?: string[]; status?: "draft" | "archived" }) => {
+      void drawiosStore.saveDocMeta(fileName, patch).catch(() => {});
+    },
+    [drawiosStore],
+  );
+
+  const handleDeleteDrawio = useCallback(
+    (doc: DrawioListItem) => {
+      void drawiosStore.deleteDoc(doc.fileName).catch(() => {});
+      setDrawioFocusFile((current) => (current === doc.fileName ? null : current));
+    },
+    [drawiosStore],
+  );
+
   const handleRenameSketch = useCallback(
     (fileName: string, newTitle: string) => {
       void sketchesStore
@@ -1344,6 +1400,8 @@ function App(): JSX.Element {
                 isFocusMode={isFocusMode}
                 onToggleFocusMode={toggleNavigation}
                 onNotice={showNotice}
+                focusFile={drawioFocusFile}
+                onFocusFileConsumed={() => setDrawioFocusFile(null)}
               />
             ) : selectedId === null ? (
               <NoteGridView
@@ -1423,6 +1481,13 @@ function App(): JSX.Element {
                   void sketchesStore.updateDocMeta(fileName, patch).catch(() => {});
                 }}
                 onDeleteSketch={handleRequestSketchDelete}
+                drawios={drawiosStore.docs}
+                drawiosLoading={drawiosStore.isListLoading}
+                onOpenDrawio={handleSelectDrawio}
+                onCreateDrawio={handleCreateDrawio}
+                onRenameDrawio={handleRenameDrawio}
+                onUpdateDrawioMeta={handleUpdateDrawioMeta}
+                onDeleteDrawio={handleDeleteDrawio}
                 onBulkDeleteEntry={async (kind, id) => {
                   if (kind === "note") {
                     await api.deleteNote(id);
@@ -1430,6 +1495,8 @@ function App(): JSX.Element {
                     if (!(await api.canvasDelete(id)).deleted) throw new Error("画布未删除");
                   } else if (kind === "flowchart") {
                     if (!(await api.flowchartsDelete(id)).deleted) throw new Error("流程图未删除");
+                  } else if (kind === "drawio") {
+                    if (!(await api.drawiosDelete(id)).deleted) throw new Error("图表未删除");
                   } else {
                     if (!(await api.sketchesDelete(id)).deleted) throw new Error("手绘未删除");
                   }

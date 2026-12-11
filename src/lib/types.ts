@@ -733,6 +733,7 @@ export interface DrawioListItem {
   fileName: string;
   sizeBytes: number;
   updatedAt: string;
+  createdAt: string;
   tags: string[];
   status: NoteStatus;
   /** 缩略图 dataURL（从未编辑过或超限缺省，序列化省略） */

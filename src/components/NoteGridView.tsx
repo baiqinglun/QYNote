@@ -45,6 +45,7 @@ import type {
   NoteSummary,
   ResourceItem,
   SketchListItem,
+  DrawioListItem,
 } from "../lib/types";
 import { CanvasGridCard } from "./CanvasGridCard";
 import { FlowchartGridCard } from "./FlowchartGridCard";
@@ -63,11 +64,13 @@ import {
   PlusIcon,
   SearchIcon,
   SketchIcon,
+  DrawioIcon,
   SpinnerIcon,
   TableIcon,
   XIcon,
 } from "./Icons";
 import { SketchGridCard } from "./SketchGridCard";
+import { DrawioGridCard } from "./drawio/DrawioGridCard";
 import { CardHoverPreview } from "./CardHoverPreview";
 import { ConfirmDialog } from "./ConfirmDialog";
 
@@ -129,15 +132,25 @@ interface NoteGridViewProps {
   onDeleteFlowchart: (doc: FlowchartListItem) => void;
   sketches: SketchListItem[];
   sketchesLoading: boolean;
+  drawios: DrawioListItem[];
+  drawiosLoading: boolean;
+  onOpenDrawio: (fileName: string) => void;
+  onCreateDrawio: () => void;
+  onRenameDrawio: (fileName: string, newTitle: string) => void;
   onOpenSketch: (fileName: string) => void;
   onCreateSketch: () => void;
   onRenameSketch: (fileName: string, newTitle: string) => void;
+  onUpdateDrawioMeta: (
+    fileName: string,
+    patch: { tags?: string[]; status?: "draft" | "archived" },
+  ) => void;
+  onDeleteDrawio: (doc: DrawioListItem) => void;
   onUpdateSketchMeta: (
     fileName: string,
     patch: { tags?: string[]; status?: NoteStatus },
   ) => void;
   onDeleteSketch: (doc: SketchListItem) => void;
-  onBulkDeleteEntry: (kind: "note" | "canvas" | "flowchart" | "sketch", id: string) => Promise<void>;
+  onBulkDeleteEntry: (kind: "note" | "canvas" | "flowchart" | "sketch" | "drawio", id: string) => Promise<void>;
 }
 
 type UnifiedGridEntry = (
@@ -145,6 +158,7 @@ type UnifiedGridEntry = (
   | { entryType: "canvas"; canvas: CanvasEntity }
   | { entryType: "flowchart"; flowchart: FlowchartListItem }
   | { entryType: "sketch"; sketch: SketchListItem }
+  | { entryType: "drawio"; drawio: DrawioListItem }
 ) & {
   filterable: FilterableItem;
 };
@@ -202,6 +216,13 @@ export function NoteGridView({
   onDeleteFlowchart,
   sketches,
   sketchesLoading,
+  drawios,
+  drawiosLoading,
+  onOpenDrawio,
+  onCreateDrawio,
+  onRenameDrawio,
+  onUpdateDrawioMeta,
+  onDeleteDrawio,
   onOpenSketch,
   onCreateSketch,
   onRenameSketch,
@@ -235,6 +256,7 @@ export function NoteGridView({
   const isCanvasOnly = activeFilter === null && kindFilter === "canvas";
   const isFlowchartOnly = activeFilter === null && kindFilter === "flowchart";
   const isSketchOnly = activeFilter === null && kindFilter === "sketch";
+  const isDrawioOnly = activeFilter === null && kindFilter === "drawio";
 
   const filteredEntries = useMemo<UnifiedGridEntry[]>(() => {
     const keyword = searchQuery.trim().toLowerCase();
@@ -291,6 +313,19 @@ export function NoteGridView({
           updatedAt: doc.updatedAt,
         },
       })),
+      ...drawios.map((doc) => ({
+        entryType: "drawio" as const,
+        drawio: doc,
+        filterable: {
+          kind: "drawio" as const,
+          status: doc.status,
+          tags: doc.tags,
+          title: doc.fileName,
+          excerpt: doc.fileName,
+          createdAt: doc.createdAt,
+          updatedAt: doc.updatedAt,
+        },
+      })),
     ];
 
     const entries = candidates.filter(({ filterable }) => {
@@ -333,6 +368,7 @@ export function NoteGridView({
     canvases,
     flowcharts,
     sketches,
+    drawios,
     activeFilter,
     kindFilter,
     statusFilter,
@@ -343,11 +379,13 @@ export function NoteGridView({
 
   const totalLibraryEntries =
     activeFilter !== null || kindFilter === "all"
-      ? allCards.length + canvases.length + flowcharts.length + sketches.length
+      ? allCards.length + canvases.length + flowcharts.length + sketches.length + drawios.length
       : isCanvasOnly
         ? canvases.length
         : isFlowchartOnly
           ? flowcharts.length
+          : isDrawioOnly
+            ? drawios.length
           : isSketchOnly
             ? sketches.length
             : allCards.filter((card) => card.kind === kindFilter).length;
@@ -356,10 +394,12 @@ export function NoteGridView({
     ? canvasesLoading
     : isFlowchartOnly
       ? flowchartsLoading
+      : isDrawioOnly
+        ? drawiosLoading
       : isSketchOnly
         ? sketchesLoading
-        : cardsQuery.isLoading || ((activeFilter !== null || kindFilter === "all") && (canvasesLoading || flowchartsLoading || sketchesLoading));
-  const bulkDisabled = bulkBusy || cardsQuery.isLoading || canvasesLoading || flowchartsLoading || sketchesLoading;
+        : cardsQuery.isLoading || ((activeFilter !== null || kindFilter === "all") && (canvasesLoading || flowchartsLoading || sketchesLoading || drawiosLoading));
+  const bulkDisabled = bulkBusy || cardsQuery.isLoading || canvasesLoading || flowchartsLoading || sketchesLoading || drawiosLoading;
 
   const hasActiveFilter =
     statusFilter !== "all" ||
@@ -378,7 +418,7 @@ export function NoteGridView({
     const failures: string[] = [];
     const processEntry = async (entry: UnifiedGridEntry) => {
       try {
-        const id = entry.entryType === "note" ? entry.note.id : entry.entryType === "canvas" ? entry.canvas.id : entry.entryType === "flowchart" ? entry.flowchart.fileName : entry.sketch.fileName;
+        const id = entry.entryType === "note" ? entry.note.id : entry.entryType === "canvas" ? entry.canvas.id : entry.entryType === "flowchart" ? entry.flowchart.fileName : entry.entryType === "drawio" ? entry.drawio.fileName : entry.sketch.fileName;
         if (operation === "delete") {
           await onBulkDeleteEntry(entry.entryType, id);
         } else {
@@ -393,6 +433,7 @@ export function NoteGridView({
             const patch = { status, tags };
             if (entry.entryType === "canvas") await api.canvasUpdateMeta(id, patch);
             else if (entry.entryType === "flowchart") await api.flowchartsUpdateMeta(id, patch);
+            else if (entry.entryType === "drawio") await api.drawiosMetaSave({ fileName: id, status: patch.status, tags: patch.tags });
             else await api.sketchesUpdateMeta(id, patch);
           }
         }
@@ -418,7 +459,7 @@ export function NoteGridView({
       ...Array.from({ length: Math.min(canvasDeletes.length ? 3 : 4, parallelTargets.length) }, () => worker()),
       (async () => { for (const entry of canvasDeletes) await processEntry(entry); })(),
     ]);
-    await Promise.all(["notes", "note-cards", "note", "tags", "canvases", "canvas", "flowcharts", "sketches", "note-links", "resource-backlinks"].map((key) => queryClient.invalidateQueries({ queryKey: [key] })));
+    await Promise.all(["notes", "note-cards", "note", "tags", "canvases", "canvas", "flowcharts", "sketches", "note-links", "resource-backlinks", "drawios"].map((key) => queryClient.invalidateQueries({ queryKey: [key] })));
     setBulkFeedback(`已处理 ${succeeded} 项${failures.length ? `；失败 ${failures.length} 项：${failures.join("；")}` : ""}`);
     setBulkBusy(false);
     setDeleteSnapshot(null);
@@ -572,6 +613,8 @@ export function NoteGridView({
       <DiagramIcon size={16} className="text-accent" />
     ) : kindFilter === "sketch" ? (
       <SketchIcon size={16} className="text-accent" />
+    ) : kindFilter === "drawio" ? (
+      <DrawioIcon size={16} className="text-accent" />
     ) : (
       <LayoutGridIcon size={16} className="text-accent" />
     );
@@ -741,6 +784,15 @@ export function NoteGridView({
               <PlusIcon size={13} />
               <span>新建流程图</span>
             </button>
+          ) : isDrawioOnly ? (
+            <button
+              type="button"
+              onClick={onCreateDrawio}
+              className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg shadow-sm transition-opacity hover:opacity-90"
+            >
+              <PlusIcon size={13} />
+              <span>新建图表</span>
+            </button>
           ) : isSketchOnly ? (
             <button
               type="button"
@@ -888,16 +940,16 @@ export function NoteGridView({
                     </button>
                   </div>
                 </>
-              ) : isSketchOnly ? (
+              ) : isDrawioOnly ? (
                 <>
-                  <p className="text-sm text-fg-secondary">还没有手绘</p>
+                  <p className="text-sm text-fg-secondary">还没有 DrawIO 图表</p>
                   <div className="mt-4 flex justify-center">
                     <button
                       type="button"
-                      onClick={onCreateSketch}
+                      onClick={onCreateDrawio}
                       className="rounded-md bg-accent px-3.5 py-1.5 text-xs font-medium text-accent-fg hover:opacity-90"
                     >
-                      新建第一个手绘
+                      新建第一个图表
                     </button>
                   </div>
                 </>
@@ -981,6 +1033,22 @@ export function NoteGridView({
                       onUpdateSketchMeta(entry.sketch.fileName, patch)
                     }
                     onDeleteSketch={onDeleteSketch}
+                  />
+                ) : entry.entryType === "drawio" ? (
+                  <DrawioGridCard
+                    key={`drawio:${entry.drawio.fileName}`}
+                    doc={entry.drawio}
+                    density={gridDensity}
+                    selectedTag={selectedTag}
+                    onToggleTag={(tag) =>
+                      onSelectedTagChange(selectedTag === tag ? null : tag)
+                    }
+                    onOpen={onOpenDrawio}
+                    onRename={onRenameDrawio}
+                    onUpdateMeta={(patch) =>
+                      onUpdateDrawioMeta(entry.drawio.fileName, patch)
+                    }
+                    onDelete={onDeleteDrawio}
                   />
                 ) : (
                   <GridNoteCard

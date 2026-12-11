@@ -47,6 +47,9 @@ pub struct DrawioMeta {
     pub size_bytes: u64,
     /// 文件修改时间（RFC 3339，UTC；取不到为空串）。
     pub updated_at: String,
+    /// 文件创建时间（RFC 3339，UTC；平台不支持 birthtime 时回退修改时间）。
+    #[serde(default)]
+    pub created_at: String,
     /// 标签（无伴随文件 = 空数组）。
     #[serde(default)]
     pub tags: Vec<String>,
@@ -592,15 +595,18 @@ fn system_time_to_iso(t: std::io::Result<std::time::SystemTime>) -> Option<Strin
     Some(dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
-/// 读取文件大小与修改时间（任一取不到按 0 / 空串兜底）。
-fn read_file_stats(path: &Path) -> (u64, String) {
-    match fs::metadata(path) {
-        Ok(meta) => {
-            let updated_at = system_time_to_iso(meta.modified()).unwrap_or_default();
-            (meta.len(), updated_at)
-        }
-        Err(_) => (0, String::new()),
-    }
+/// 读取文件大小（取不到按 0 兜底）。
+fn read_file_size(path: &Path) -> u64 {
+    fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
+}
+
+/// 读取创建 / 修改时间（created 取 birthtime，平台不支持时回退修改时间）。
+fn read_doc_timestamps(path: &Path) -> (String, String) {
+    let updated_at = system_time_to_iso(fs::metadata(path).and_then(|m| m.modified()))
+        .unwrap_or_default();
+    let created_at = system_time_to_iso(fs::metadata(path).and_then(|m| m.created()))
+        .unwrap_or_else(|| updated_at.clone());
+    (created_at, updated_at)
 }
 
 /// 列出全部图（按 updatedAt 降序，同刻按文件名升序）；
@@ -619,7 +625,8 @@ pub fn list_drawios(dir: &Path) -> AppResult<Vec<DrawioMeta>> {
         let Some(stem) = drawio_stem(entry.file_name().as_os_str()) else {
             continue;
         };
-        let (size_bytes, updated_at) = read_file_stats(&path);
+        let size_bytes = read_file_size(&path);
+        let (created_at, updated_at) = read_doc_timestamps(&path);
         let meta = read_meta_file(dir, &stem);
         // thumb 超限按 None 返回（单张异常大图不撑爆列表）
         let thumb = meta
@@ -630,6 +637,7 @@ pub fn list_drawios(dir: &Path) -> AppResult<Vec<DrawioMeta>> {
             file_name: stem,
             size_bytes,
             updated_at,
+            created_at,
             tags: meta.as_ref().map(|m| m.tags.clone()).unwrap_or_default(),
             status: meta
                 .as_ref()
@@ -662,7 +670,7 @@ pub fn get_drawio(dir: &Path, file_name: &str) -> AppResult<DrawioFile> {
         }
         Err(err) => return Err(AppError::Io(err)),
     };
-    let (_, updated_at) = read_file_stats(&path);
+    let (_, updated_at) = read_doc_timestamps(&path);
     Ok(DrawioFile {
         file_name: stem,
         exists: true,

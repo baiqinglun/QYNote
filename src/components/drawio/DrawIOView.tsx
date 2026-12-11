@@ -42,15 +42,32 @@ interface DrawIOViewProps {
   onToggleFocusMode: () => void;
   /** 瞬态提示通道（导入失败 / 改名失败 / 文件缺失，App 层右下角 notice） */
   onNotice: (message: string) => void;
+  /**
+   * 统一网格「打开指定图表」的一次性焦点（App 层 state）：非空时打开该文件
+   * 并回调 onFocusFileConsumed 清掉，避免后续进入视图重复打开。
+   */
+  focusFile?: string | null;
+  onFocusFileConsumed?: () => void;
 }
 
 export function DrawIOView({
   isFocusMode,
   onToggleFocusMode,
   onNotice,
+  focusFile = null,
+  onFocusFileConsumed,
 }: DrawIOViewProps): JSX.Element {
   const dw = useDrawios();
   const [openFile, setOpenFile] = useState<string | null>(null);
+
+  // 统一网格焦点：一次性打开后即回调清空（openFile 之后的开启仍走内部状态）
+  useEffect(() => {
+    if (focusFile === null) {
+      return;
+    }
+    setOpenFile(focusFile);
+    onFocusFileConsumed?.();
+  }, [focusFile, onFocusFileConsumed]);
 
   // -------------------------------------------------------------------------
   // 资源探测：进视图即探测一次（GET 相对路径 index.html），编辑器按需加载

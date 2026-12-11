@@ -25,18 +25,19 @@ export const STATUS_OPTIONS: { value: NoteStatus; label: string }[] = (
   Object.keys(STATUS_LABELS) as NoteStatus[]
 ).map((value) => ({ value, label: STATUS_LABELS[value] }));
 
-/** 全库统一内容类别：卡片、长笔记、表格、画布、流程图、手绘 */
-export type ContentCategory = NoteKind | "canvas" | "flowchart" | "sketch";
+/** 全库统一内容类别：卡片、长笔记、表格、画布、流程图、手绘、DrawIO */
+export type ContentCategory = NoteKind | "canvas" | "flowchart" | "sketch" | "drawio";
 
 export const CATEGORY_LABELS: Record<ContentCategory, string> = {
   ...KIND_LABELS,
   canvas: "画布",
   flowchart: "流程图",
   sketch: "手绘",
+  drawio: "DrawIO",
 };
 
 export const CATEGORY_OPTIONS: { value: ContentCategory; label: string }[] = (
-  ["card", "long", "table", "canvas", "flowchart", "sketch"] as ContentCategory[]
+  ["card", "long", "table", "canvas", "flowchart", "sketch", "drawio"] as ContentCategory[]
 ).map((value) => ({ value, label: CATEGORY_LABELS[value] }));
 
 export type KindFilter = "all" | ContentCategory;
