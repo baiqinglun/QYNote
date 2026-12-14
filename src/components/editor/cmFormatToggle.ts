@@ -3,14 +3,38 @@ import { syntaxTree } from "@codemirror/language";
 import { collectCodeLikeRanges, collectMathDecorations } from "./cmDecorations";
 import { expandToLines } from "../../lib/listEdit";
 
-type InlineFormat = "bold" | "italic" | "highlight" | "code" | "math";
-const formats: Record<InlineFormat, { node: string; marker: string; fallback: string }> = {
-  bold: { node: "StrongEmphasis", marker: "**", fallback: "加粗文本" },
-  italic: { node: "Emphasis", marker: "*", fallback: "斜体文本" },
-  highlight: { node: "Highlight", marker: "==", fallback: "高亮文本" },
-  code: { node: "InlineCode", marker: "`", fallback: "code" },
-  math: { node: "", marker: "$", fallback: "x" },
+export type InlineFormat = "bold" | "italic" | "highlight" | "underline" | "code" | "math";
+const formats: Record<InlineFormat, { node: string; open: string; close: string; fallback: string }> = {
+  bold: { node: "StrongEmphasis", open: "**", close: "**", fallback: "加粗文本" },
+  italic: { node: "Emphasis", open: "*", close: "*", fallback: "斜体文本" },
+  highlight: { node: "Highlight", open: "==", close: "==", fallback: "高亮文本" },
+  // Markdown 无原生下划线，用行内 HTML <u>…</u>（解析器/预览均已支持）
+  underline: { node: "", open: "<u>", close: "</u>", fallback: "下划线文本" },
+  code: { node: "InlineCode", open: "`", close: "`", fallback: "code" },
+  math: { node: "", open: "$", close: "$", fallback: "x" },
 };
+
+/** 在选区所在处查找已包裹的 <u>/<ins> 区间（供再次按快捷键时取消）。 */
+function findUnderlineSpan(
+  doc: string,
+  from: number,
+  to: number,
+): { from: number; to: number; innerFrom: number; innerTo: number } | null {
+  const pattern = /<(u|ins)>([\s\S]*?)<\/\1\s*>/gi;
+  let match: RegExpExecArray | null;
+  let best: { from: number; to: number; innerFrom: number; innerTo: number } | null = null;
+  while ((match = pattern.exec(doc)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (start > from || end < to) continue;
+    const innerStart = start + (match[1] ?? "").length + 2;
+    const innerEnd = end - ((match[1] ?? "").length + 3);
+    if (best === null || end - start < best.to - best.from) {
+      best = { from: start, to: end, innerFrom: innerStart, innerTo: innerEnd };
+    }
+  }
+  return best;
+}
 
 /** 保留格式片段外侧的空白，避免产生不能渲染的 Markdown 标记。 */
 function formattedFragment(text: string, open: string, close: string): string {
@@ -23,10 +47,12 @@ export function toggleInlineFormat(view: EditorView, format: InlineFormat): void
   if (view.composing) return;
   const { from, to } = view.state.selection.main;
   const doc = view.state.doc.toString();
-  const { node: nodeName, marker, fallback } = formats[format];
+  const { node: nodeName, open, close, fallback } = formats[format];
   const tree = syntaxTree(view.state);
   let candidate: { from: number; to: number; innerFrom: number; innerTo: number } | null = null;
-  if (from !== to && format !== "math") {
+  if (from !== to && format === "underline") {
+    candidate = findUnderlineSpan(doc, from, to);
+  } else if (from !== to && format !== "math") {
     tree.iterate({ from, to, enter(ref) {
       if (ref.name !== nodeName || ref.from > from || ref.to < to) return;
       const first = ref.node.firstChild;
@@ -83,7 +109,7 @@ export function toggleInlineFormat(view: EditorView, format: InlineFormat): void
     }
   }
   const selected = doc.slice(from, to) || fallback;
-  view.dispatch({ changes: { from, to, insert: marker + selected + marker }, selection: { anchor: from + marker.length, head: from + marker.length + selected.length }, scrollIntoView: true });
+  view.dispatch({ changes: { from, to, insert: open + selected + close }, selection: { anchor: from + open.length, head: from + open.length + selected.length }, scrollIntoView: true });
   view.focus();
 }
 

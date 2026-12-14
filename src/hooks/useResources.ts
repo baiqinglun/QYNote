@@ -9,11 +9,13 @@ import { api } from "../lib/api";
 import type {
   AddResourceFromPathInput,
   AddResourceInput,
+  AddWebResourceInput,
   NoteSummary,
   ResourceCategory,
   ResourceItem,
   ResourcePreview,
   UpdateResourceInput,
+  UpdateWebResourceInput,
 } from "../lib/types";
 
 /** 资料库文件列表（可选按分类过滤）。 */
@@ -67,6 +69,40 @@ export function useUpdateResource(): UseMutationResult<
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: UpdateResourceInput) => api.updateResource(input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["resources"] });
+      void queryClient.invalidateQueries({ queryKey: ["tags"] });
+      void queryClient.invalidateQueries({ queryKey: ["note-links"] });
+    },
+  });
+}
+
+/** 新增网页收藏（纯 DB 条目）；成功后刷新列表与公用标签词表。 */
+export function useAddWebResource(): UseMutationResult<
+  ResourceItem,
+  Error,
+  AddWebResourceInput
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: AddWebResourceInput) => api.addWebResource(input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["resources"] });
+      void queryClient.invalidateQueries({ queryKey: ["tags"] });
+      void queryClient.invalidateQueries({ queryKey: ["note-links"] });
+    },
+  });
+}
+
+/** 更新网页收藏的标题、网址、备注或标签；成功后刷新列表、标签与笔记引用。 */
+export function useUpdateWebResource(): UseMutationResult<
+  ResourceItem,
+  Error,
+  UpdateWebResourceInput
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: UpdateWebResourceInput) => api.updateWebResource(input),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["resources"] });
       void queryClient.invalidateQueries({ queryKey: ["tags"] });

@@ -37,6 +37,7 @@ export function InlineMarkdownTable({ source, footnoteSource, mutate }: Props): 
       case "italic": return <em key={index}>{renderInline(node.children)}</em>;
       case "strike": return <del key={index}>{renderInline(node.children)}</del>;
       case "highlight": return <mark key={index}>{renderInline(node.children)}</mark>;
+      case "underline": return <u key={index}>{renderInline(node.children)}</u>;
       case "math": return <MathFormula key={index} tex={node.tex} display={node.display} />;
       case "footnote": {
         const number = footnotes.numbers.get(node.id);

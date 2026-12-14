@@ -14,15 +14,25 @@ use crate::error::{AppError, AppResult};
 use crate::storage::library::{open_folder_in_file_manager, LibraryRuntime, LibraryState};
 
 #[tauri::command]
-pub fn ai_prompt_templates_list(state: State<'_, LibraryState>) -> AppResult<Vec<crate::ai::prompt_templates::PromptTemplate>> {
+pub fn ai_prompt_templates_list(
+    state: State<'_, LibraryState>,
+) -> AppResult<Vec<crate::ai::prompt_templates::PromptTemplate>> {
     let guard = lock_library(&state)?;
     crate::ai::prompt_templates::list(&guard.paths.templates_dir.join("ai-prompts"))
 }
 
 #[tauri::command]
-pub fn ai_prompt_templates_save(state: State<'_, LibraryState>, item: crate::ai::prompt_templates::PromptTemplate, only_if_missing: bool) -> AppResult<()> {
+pub fn ai_prompt_templates_save(
+    state: State<'_, LibraryState>,
+    item: crate::ai::prompt_templates::PromptTemplate,
+    only_if_missing: bool,
+) -> AppResult<()> {
     let guard = lock_library(&state)?;
-    crate::ai::prompt_templates::save(&guard.paths.templates_dir.join("ai-prompts"), &item, only_if_missing)
+    crate::ai::prompt_templates::save(
+        &guard.paths.templates_dir.join("ai-prompts"),
+        &item,
+        only_if_missing,
+    )
 }
 
 #[tauri::command]

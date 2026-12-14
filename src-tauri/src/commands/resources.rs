@@ -7,8 +7,8 @@ use tauri::State;
 use crate::error::{AppError, AppResult};
 use crate::notes::model::NoteSummary;
 use crate::resources::model::{
-    AddResourceFromPathInput, AddResourceInput, ResourceCategory, ResourceItem, ResourcePreview,
-    UpdateResourceInput,
+    AddResourceFromPathInput, AddResourceInput, AddWebResourceInput, ResourceCategory,
+    ResourceItem, ResourcePreview, UpdateResourceInput, UpdateWebResourceInput,
 };
 use crate::resources::preview_server::ResourcePreviewServerState;
 use crate::resources::service;
@@ -90,6 +90,28 @@ pub async fn update_resource(
     service::update_resource(&mut rt.conn, input)
 }
 
+/// 新增网页收藏：写 `<id>.web` 载体文件 + DB 行（载体文件参与同步）。
+#[tauri::command]
+pub async fn add_web_resource(
+    library: State<'_, LibraryState>,
+    input: AddWebResourceInput,
+) -> Result<ResourceItem, AppError> {
+    let mut rt = lock_library(&library)?;
+    let resources_dir = rt.paths.resources_dir.clone();
+    service::add_web_resource(&mut rt.conn, &resources_dir, input)
+}
+
+/// 更新网页收藏的标题、网址、备注与标签（原子重写载体文件）。
+#[tauri::command]
+pub async fn update_web_resource(
+    library: State<'_, LibraryState>,
+    input: UpdateWebResourceInput,
+) -> Result<ResourceItem, AppError> {
+    let mut rt = lock_library(&library)?;
+    let resources_dir = rt.paths.resources_dir.clone();
+    service::update_web_resource(&mut rt.conn, &resources_dir, input)
+}
+
 #[tauri::command]
 pub async fn delete_resource(library: State<'_, LibraryState>, id: String) -> Result<(), AppError> {
     let mut rt = lock_library(&library)?;
@@ -98,13 +120,18 @@ pub async fn delete_resource(library: State<'_, LibraryState>, id: String) -> Re
 }
 
 #[tauri::command]
-pub async fn resource_reference_counts(library: State<'_, LibraryState>) -> Result<std::collections::HashMap<String, i64>, AppError> {
+pub async fn resource_reference_counts(
+    library: State<'_, LibraryState>,
+) -> Result<std::collections::HashMap<String, i64>, AppError> {
     let rt = lock_library(&library)?;
     service::resource_reference_counts(&rt.conn)
 }
 
 #[tauri::command]
-pub async fn delete_unreferenced_resource(library: State<'_, LibraryState>, id: String) -> Result<(), AppError> {
+pub async fn delete_unreferenced_resource(
+    library: State<'_, LibraryState>,
+    id: String,
+) -> Result<(), AppError> {
     let mut rt = lock_library(&library)?;
     let resources_dir = rt.paths.resources_dir.clone();
     service::delete_unreferenced_resource(&mut rt.conn, &resources_dir, &id)
@@ -140,6 +167,12 @@ pub async fn list_resource_backlinks(
 ) -> Result<Vec<NoteSummary>, AppError> {
     let rt = lock_library(&library)?;
     service::list_resource_backlinks(&rt.conn, &id)
+}
+
+/// 自动识别网页标题：先校验 URL（违规 InvalidInput），网络/解析失败静默返回 None。
+#[tauri::command]
+pub async fn fetch_web_page_title(url: String) -> Result<Option<String>, AppError> {
+    service::fetch_web_page_title(url).await
 }
 
 /// 使用系统默认程序打开外部链接。

@@ -5,12 +5,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::str::FromStr;
+use std::time::Duration;
 
-use rusqlite::{params, Connection, Transaction, TransactionBehavior};
+use regex::Regex;
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use super::model::{
-    AddResourceFromPathInput, AddResourceInput, ResourceCategory, ResourceItem, ResourcePreview,
-    ResourcePreviewKind, UpdateResourceInput,
+    AddResourceFromPathInput, AddResourceInput, AddWebResourceInput, ResourceCategory,
+    ResourceItem, ResourcePreview, ResourcePreviewKind, UpdateResourceInput,
+    UpdateWebResourceInput,
 };
 use crate::error::{AppError, AppResult};
 use crate::notes::model::{NoteKind, NoteStatus, NoteSummary};
@@ -35,6 +38,153 @@ fn require_valid_resource_id(id: &str) -> AppResult<()> {
             "资料 id 不是合法 UUID: {id}"
         )))
     }
+}
+
+/// 网页资源 URL 上限长度（与主流浏览器地址栏上限一致）。
+const MAX_WEB_URL_BYTES: usize = 2048;
+
+/// 校验网页资源地址：trim 后必须为 `http://` 或 `https://` 前缀、无空白字符、长度 ≤ 2048，
+/// 返回 trim 后的 URL。
+fn require_valid_http_url(raw: &str) -> AppResult<String> {
+    let url = raw.trim();
+    if url.is_empty() {
+        return Err(AppError::InvalidInput("网址不能为空".to_string()));
+    }
+    if !url.to_ascii_lowercase().starts_with("http://")
+        && !url.to_ascii_lowercase().starts_with("https://")
+    {
+        return Err(AppError::InvalidInput(
+            "网址必须以 http:// 或 https:// 开头".to_string(),
+        ));
+    }
+    if url.chars().any(char::is_whitespace) {
+        return Err(AppError::InvalidInput("网址不能包含空白字符".to_string()));
+    }
+    if url.len() > MAX_WEB_URL_BYTES {
+        return Err(AppError::InvalidInput(format!(
+            "网址长度不能超过 {MAX_WEB_URL_BYTES} 字符"
+        )));
+    }
+    Ok(url.to_string())
+}
+
+/// 抓取网页 HTML 的字节上限：512 KiB（`<title>` 在 `<head>` 内，足够）。
+const MAX_WEB_PAGE_FETCH_BYTES: usize = 512 * 1024;
+/// 自动识别标题的字符上限。
+const MAX_WEB_TITLE_CHARS: usize = 200;
+
+/// 从网页 HTML 中提取标题（纯函数）：`<title>` 优先，回退 `og:title` meta；
+/// 基础实体解码、连续空白折叠、trim 后截断 200 字符；无标题返回 `None`。
+pub fn extract_html_title(html: &str) -> Option<String> {
+    let title_re = Regex::new(r"(?is)<title[^>]*>(.*?)</title>").ok()?;
+    let raw = title_re
+        .captures(html)
+        .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()))
+        .or_else(|| {
+            // og:title：content 与 property 属性顺序都兼容
+            let og_property_first = Regex::new(
+                r#"(?is)<meta\s[^>]*property\s*=\s*["']og:title["'][^>]*content\s*=\s*["']([^"']*)["']"#,
+            )
+            .ok()?;
+            let og_content_first = Regex::new(
+                r#"(?is)<meta\s[^>]*content\s*=\s*["']([^"']*)["'][^>]*property\s*=\s*["']og:title["']"#,
+            )
+            .ok()?;
+            og_property_first
+                .captures(html)
+                .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()))
+                .or_else(|| {
+                    og_content_first
+                        .captures(html)
+                        .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()))
+                })
+        })?;
+
+    let decoded = decode_html_entities(&raw);
+    let collapsed = collapse_whitespace(&decoded);
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(MAX_WEB_TITLE_CHARS).collect())
+}
+
+/// 基础 HTML 实体解码：`&#NNN;` 数字实体与 `&amp; &lt; &gt; &quot; &#39; &nbsp;`；
+/// `&amp;` 最后替换以保证 `&amp;lt;` 解码为字面 `&lt;` 而非 `<`。非法码点保留原文。
+fn decode_html_entities(raw: &str) -> String {
+    let mut out = raw.to_string();
+
+    if let Ok(numeric) = Regex::new(r"&#(\d{1,7});") {
+        out = numeric
+            .replace_all(&out, |caps: &regex::Captures<'_>| {
+                caps[1]
+                    .parse::<u32>()
+                    .ok()
+                    .and_then(char::from_u32)
+                    .map(String::from)
+                    .unwrap_or_else(|| caps[0].to_string())
+            })
+            .into_owned();
+    }
+
+    out = out
+        .replace("&nbsp;", "\u{00a0}")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'");
+    out.replace("&amp;", "&")
+}
+
+/// 连续空白字符折叠为单个半角空格。
+fn collapse_whitespace(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_space = false;
+    for ch in raw.chars() {
+        if ch.is_whitespace() {
+            if !in_space {
+                out.push(' ');
+                in_space = true;
+            }
+        } else {
+            out.push(ch);
+            in_space = false;
+        }
+    }
+    out
+}
+
+/// 自动识别网页标题：GET 页面、截断前 512 KiB 后从 HTML 提取 `<title>`/`og:title`。
+/// 仅 URL 非法返回 `InvalidInput`；网络/客户端/非 2xx/解析任何失败一律 `Ok(None)`（静默降级）。
+pub async fn fetch_web_page_title(url: String) -> AppResult<Option<String>> {
+    let url = require_valid_http_url(&url)?;
+
+    // 每次新建客户端：10s 总超时 + 5s 连接超时，默认跟随重定向
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .connect_timeout(Duration::from_secs(5))
+        .user_agent("QYNote/0.1")
+        .build()
+    {
+        Ok(client) => client,
+        Err(_) => return Ok(None),
+    };
+
+    let response = match client.get(&url).send().await {
+        Ok(response) => response,
+        Err(_) => return Ok(None),
+    };
+    if !response.status().is_success() {
+        return Ok(None);
+    }
+    let bytes = match response.bytes().await {
+        Ok(bytes) => bytes,
+        Err(_) => return Ok(None),
+    };
+
+    let end = bytes.len().min(MAX_WEB_PAGE_FETCH_BYTES);
+    let html = String::from_utf8_lossy(&bytes[..end]);
+    Ok(extract_html_title(&html))
 }
 
 /// 清洗文件扩展名：仅保留最后一段的 ASCII 字母数字、转小写、限制 16 位。
@@ -105,13 +255,20 @@ fn classify_category(ext: &str, mime: &str) -> ResourceCategory {
         return ResourceCategory::Image;
     }
     if mime.starts_with("audio/")
-        || mime.starts_with("video/")
         || matches!(
             ext,
-            "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "mp4" | "mkv" | "mov" | "avi" | "webm"
+            "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "wma" | "opus"
         )
     {
-        return ResourceCategory::Media;
+        return ResourceCategory::Audio;
+    }
+    if mime.starts_with("video/")
+        || matches!(
+            ext,
+            "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "flv" | "m4v"
+        )
+    {
+        return ResourceCategory::Video;
     }
     if matches!(
         ext,
@@ -119,6 +276,8 @@ fn classify_category(ext: &str, mime: &str) -> ResourceCategory {
     ) {
         return ResourceCategory::Archive;
     }
+    // 代码类归入「其他」（SCHEMA_V15 起不再有独立 code 分类；置于文档分支前，
+    // 使 yaml/json/xml 等带 text/* MIME 的代码扩展不被误判为文档）
     if matches!(
         ext,
         "rs" | "ts"
@@ -150,7 +309,7 @@ fn classify_category(ext: &str, mime: &str) -> ResourceCategory {
             | "css"
             | "scss"
     ) {
-        return ResourceCategory::Code;
+        return ResourceCategory::Other;
     }
     if matches!(
         ext,
@@ -357,6 +516,7 @@ type ResourceTuple = (
     String,
     String,
     Option<String>,
+    String,
 );
 
 fn map_resource_tuple(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResourceTuple> {
@@ -374,6 +534,7 @@ fn map_resource_tuple(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResourceTuple
         row.get(10)?,
         row.get(11)?,
         row.get(12)?,
+        row.get(13)?,
     ))
 }
 
@@ -392,6 +553,7 @@ fn resource_from_tuple(tuple: ResourceTuple) -> AppResult<(ResourceItem, String)
         created_at,
         updated_at,
         source_path,
+        url,
     ) = tuple;
     let category = ResourceCategory::from_str(&category_raw)
         .map_err(|err| AppError::Storage(format!("数据库中的资料分类非法: {err}")))?;
@@ -409,6 +571,7 @@ fn resource_from_tuple(tuple: ResourceTuple) -> AppResult<(ResourceItem, String)
             created_at,
             updated_at,
             source_path,
+            url,
         },
         stored_name,
     ))
@@ -422,7 +585,7 @@ fn query_resource_with_path(
     require_valid_resource_id(id)?;
     let mut stmt = conn.prepare(
         "SELECT id, name, stored_name, extension, mime_type, size_bytes, sha256, \
-         category, description, tags_json, created_at, updated_at, source_path \
+         category, description, tags_json, created_at, updated_at, source_path, url \
          FROM resources WHERE id = ?1 LIMIT 1",
     )?;
     let mut rows = stmt.query_map(params![id], map_resource_tuple)?;
@@ -430,6 +593,12 @@ fn query_resource_with_path(
         return Err(AppError::ResourceNotFound(id.to_string()));
     };
     let (mut item, stored_name) = resource_from_tuple(row?)?;
+    // 网页资源没有盘上文件：上游入口（open/preview）已各自拦截，此处为兜底
+    if item.category == ResourceCategory::Web {
+        return Err(AppError::InvalidInput(
+            "网页资源没有本地文件，无法执行文件操作".to_string(),
+        ));
+    }
     let path = item
         .source_path
         .as_ref()
@@ -637,6 +806,7 @@ pub fn commit_prepared_resource(
         created_at: prepared.now.clone(),
         updated_at: prepared.now,
         source_path: None,
+        url: String::new(),
     })
 }
 
@@ -699,6 +869,7 @@ pub fn add_linked_resource(
         created_at: now.clone(),
         updated_at: now,
         source_path: Some(path),
+        url: String::new(),
     })
 }
 
@@ -724,6 +895,253 @@ pub fn add_resource_from_path(
         &[],
     )?;
     commit_prepared_resource(conn, prepared)
+}
+
+// ---------------------------------------------------------------------------
+// 网页资源（URL 收藏）：`<id>.web` 载体文件 + DB 行
+// （design §9 D12：载体文件仅作同步载体与人工诊断，行数据以 manifest meta 为准）
+// ---------------------------------------------------------------------------
+
+/// 网页资源载体文件内容版本号。
+const WEB_CARRIER_VERSION: u32 = 1;
+
+/// 生成网页资源载体文件内容（JSON，几百字节级）。
+fn build_web_carrier_content(url: &str) -> Vec<u8> {
+    serde_json::json!({ "url": url, "version": WEB_CARRIER_VERSION })
+        .to_string()
+        .into_bytes()
+}
+
+/// tmp + fsync + replace 原子写载体文件；失败清理 `.tmp` 残留。
+fn write_web_carrier_file(
+    resources_dir: &Path,
+    stored_name: &str,
+    bytes: &[u8],
+) -> AppResult<()> {
+    fs::create_dir_all(resources_dir)?;
+    let target = resources_dir.join(stored_name);
+    let tmp = resources_dir.join(format!("{stored_name}.tmp"));
+    files::write_tmp_bytes_fsync(&tmp, bytes)?;
+    if let Err(err) = files::replace_file(&tmp, &target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(AppError::Io(err));
+    }
+    Ok(())
+}
+
+/// 读取资料条目元数据（不校验盘上文件存在），供 MCP / web 分支等读取场景使用。
+pub fn read_resource_item(conn: &Connection, id: &str) -> AppResult<ResourceItem> {
+    require_valid_resource_id(id)?;
+    let mut stmt = conn.prepare(
+        "SELECT id, name, stored_name, extension, mime_type, size_bytes, sha256, \
+         category, description, tags_json, created_at, updated_at, source_path, url \
+         FROM resources WHERE id = ?1 LIMIT 1",
+    )?;
+    let mut rows = stmt.query_map(params![id], map_resource_tuple)?;
+    let Some(row) = rows.next() else {
+        return Err(AppError::ResourceNotFound(id.to_string()));
+    };
+    let (item, _) = resource_from_tuple(row?)?;
+    Ok(item)
+}
+
+/// 旧格式 web 行自愈：`stored_name = web-<uuid>` 且无载体文件的行（V1 过渡期产物），
+/// 幂等地补写 `<id>.web` 载体文件并修正 stored_name/sha256/size_bytes。
+/// 返回自愈的行数；setup 时调用一次。
+pub fn heal_legacy_web_resources(
+    conn: &mut Connection,
+    resources_dir: &Path,
+) -> AppResult<usize> {
+    let legacy: Vec<(String, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT id, url FROM resources WHERE category = 'web' AND stored_name LIKE 'web-%'")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    if legacy.is_empty() {
+        return Ok(0);
+    }
+
+    let mut healed = 0;
+    for (id, url) in legacy {
+        let stored_name = format!("{id}.web");
+        let carrier = build_web_carrier_content(&url);
+        write_web_carrier_file(resources_dir, &stored_name, &carrier)?;
+        let sha256 = files::sha256_hex(&carrier);
+        let size_bytes = i64::try_from(carrier.len()).unwrap_or(i64::MAX);
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE resources SET stored_name = ?1, sha256 = ?2, size_bytes = ?3 \
+             WHERE id = ?4 AND category = 'web'",
+            params![stored_name, sha256, size_bytes, id],
+        )?;
+        tx.commit()?;
+        healed += 1;
+    }
+    Ok(healed)
+}
+
+/// 新增网页收藏：写 `<id>.web` 载体文件（tmp+fsync+replace）→ INSERT 行
+/// （category='web'、stored_name=`<id>.web`、sha256/size 取载体文件真实值）；
+/// DB 写失败时清盘删除载体文件。
+pub fn add_web_resource(
+    conn: &mut Connection,
+    resources_dir: &Path,
+    input: AddWebResourceInput,
+) -> AppResult<ResourceItem> {
+    let title = input.title.trim().to_string();
+    if title.is_empty() {
+        return Err(AppError::InvalidInput("标题不能为空".to_string()));
+    }
+    let url = require_valid_http_url(&input.url)?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let tags = normalize_resource_tags(&input.tags);
+    let tags_json = serde_json::to_string(&tags)
+        .map_err(|err| AppError::Storage(format!("序列化资料标签失败: {err}")))?;
+    let description = input
+        .description
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let now = now_rfc3339();
+
+    let stored_name = format!("{id}.web");
+    let carrier = build_web_carrier_content(&url);
+    let sha256 = files::sha256_hex(&carrier);
+    let size_bytes = i64::try_from(carrier.len()).unwrap_or(i64::MAX);
+
+    write_web_carrier_file(resources_dir, &stored_name, &carrier)?;
+
+    let db_res = (|| -> AppResult<()> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO resources \
+             (id, name, stored_name, extension, mime_type, size_bytes, sha256, category, description, tags_json, created_at, updated_at, url) \
+             VALUES (?1, ?2, ?3, 'web', '', ?4, ?5, 'web', ?6, ?7, ?8, ?8, ?9)",
+            params![
+                id,
+                title,
+                stored_name,
+                size_bytes,
+                sha256,
+                description,
+                tags_json,
+                now,
+                url
+            ],
+        )?;
+        register_shared_tags(&tx, &tags)?;
+        tx.commit()?;
+        Ok(())
+    })();
+    if let Err(err) = db_res {
+        let _ = fs::remove_file(resources_dir.join(&stored_name));
+        return Err(err);
+    }
+
+    Ok(ResourceItem {
+        id,
+        name: title,
+        extension: "web".to_string(),
+        mime_type: String::new(),
+        size_bytes,
+        sha256,
+        category: ResourceCategory::Web,
+        description,
+        tags,
+        created_at: now.clone(),
+        updated_at: now,
+        source_path: None,
+        url,
+    })
+}
+
+/// 更新网页收藏的标题、网址、备注与标签（`tags` 为 `None` 时保留现有标签）。
+/// 仅允许作用于 web 行；文件型资料走既有 `update_resource` 通道。
+/// 更新时原子重写载体文件（hash 变化 → 同步自动拾取），DB 行 sha256/size 同步刷新。
+pub fn update_web_resource(
+    conn: &mut Connection,
+    resources_dir: &Path,
+    input: UpdateWebResourceInput,
+) -> AppResult<ResourceItem> {
+    require_valid_resource_id(&input.id)?;
+    let title = input.title.trim().to_string();
+    if title.is_empty() {
+        return Err(AppError::InvalidInput("标题不能为空".to_string()));
+    }
+    let url = require_valid_http_url(&input.url)?;
+    let description = input.description.trim().to_string();
+    let updated_at = now_rfc3339();
+    let normalized_tags = input.tags.as_deref().map(normalize_resource_tags);
+
+    // 先确认条目存在且为 web 行，并取其 stored_name（自愈后应为 `<id>.web`）
+    let row_meta: Option<(String, String)> = {
+        let mut stmt =
+            conn.prepare("SELECT category, stored_name FROM resources WHERE id = ?1 LIMIT 1")?;
+        stmt.query_row(params![input.id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .optional()?
+    };
+    let Some((category_raw, stored_name)) = row_meta else {
+        return Err(AppError::ResourceNotFound(input.id));
+    };
+    let category = ResourceCategory::from_str(&category_raw)
+        .map_err(|err| AppError::Storage(format!("数据库中的资料分类非法: {err}")))?;
+    if category != ResourceCategory::Web {
+        return Err(AppError::InvalidInput(
+            "该条目是文件型资料，请使用普通资料编辑入口".to_string(),
+        ));
+    }
+
+    // 原子重写载体文件（tmp + fsync + replace），DB 行同步刷新 hash/大小
+    let carrier = build_web_carrier_content(&url);
+    let sha256 = files::sha256_hex(&carrier);
+    let size_bytes = i64::try_from(carrier.len()).unwrap_or(i64::MAX);
+    write_web_carrier_file(resources_dir, &stored_name, &carrier)?;
+
+    let changed = {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = if let Some(ref tags) = normalized_tags {
+            let tags_json = serde_json::to_string(tags)
+                .map_err(|err| AppError::Storage(format!("序列化资料标签失败: {err}")))?;
+            let count = tx.execute(
+                "UPDATE resources SET name = ?1, url = ?2, description = ?3, tags_json = ?4, \
+                 sha256 = ?5, size_bytes = ?6, updated_at = ?7 WHERE id = ?8",
+                params![title, url, description, tags_json, sha256, size_bytes, updated_at, input.id],
+            )?;
+            if count > 0 {
+                register_shared_tags(&tx, tags)?;
+            }
+            count
+        } else {
+            tx.execute(
+                "UPDATE resources SET name = ?1, url = ?2, description = ?3, \
+                 sha256 = ?4, size_bytes = ?5, updated_at = ?6 WHERE id = ?7",
+                params![title, url, description, sha256, size_bytes, updated_at, input.id],
+            )?
+        };
+        tx.commit()?;
+        changed
+    };
+    if changed == 0 {
+        return Err(AppError::ResourceNotFound(input.id));
+    }
+
+    let mut stmt = conn.prepare(
+        "SELECT id, name, stored_name, extension, mime_type, size_bytes, sha256, \
+         category, description, tags_json, created_at, updated_at, source_path, url \
+         FROM resources WHERE id = ?1 LIMIT 1",
+    )?;
+    let mut rows = stmt.query_map(params![input.id], map_resource_tuple)?;
+    let Some(row) = rows.next() else {
+        return Err(AppError::ResourceNotFound(input.id));
+    };
+    let (item, _) = resource_from_tuple(row?)?;
+    Ok(item)
 }
 
 /// 落盘 + 落库共用主体（供 `add_resource` Base64 写入入口复用）：
@@ -790,7 +1208,7 @@ pub fn list_resources(
 ) -> AppResult<Vec<ResourceItem>> {
     let mut stmt = conn.prepare(
         "SELECT id, name, stored_name, extension, mime_type, size_bytes, sha256, \
-         category, description, tags_json, created_at, updated_at, source_path \
+         category, description, tags_json, created_at, updated_at, source_path, url \
          FROM resources WHERE (?1 IS NULL OR category = ?1) ORDER BY updated_at DESC",
     )?;
     let rows = stmt.query_map(params![category.map(|c| c.as_str())], map_resource_tuple)?;
@@ -844,7 +1262,7 @@ pub fn update_resource(
 
     let mut stmt = conn.prepare(
         "SELECT id, name, stored_name, extension, mime_type, size_bytes, sha256, \
-         category, description, tags_json, created_at, updated_at, source_path \
+         category, description, tags_json, created_at, updated_at, source_path, url \
          FROM resources WHERE id = ?1 LIMIT 1",
     )?;
     let mut rows = stmt.query_map(params![input.id], map_resource_tuple)?;
@@ -856,19 +1274,38 @@ pub fn update_resource(
 }
 
 /// 查询引用了指定资料库文件的笔记摘要列表（按 `updated_at` 倒序）。
-pub fn resource_reference_counts(conn: &Connection) -> AppResult<std::collections::HashMap<String, i64>> {
+pub fn resource_reference_counts(
+    conn: &Connection,
+) -> AppResult<std::collections::HashMap<String, i64>> {
     let mut stmt = conn.prepare("SELECT resource_id, COUNT(DISTINCT source_id) FROM note_resource_links GROUP BY resource_id")?;
-    let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    })?;
     let mut counts = std::collections::HashMap::new();
-    for row in rows { let (id, count) = row?; counts.insert(id, count); }
+    for row in rows {
+        let (id, count) = row?;
+        counts.insert(id, count);
+    }
     Ok(counts)
 }
 
 /// Delete only after checking the live reference index under the library lock.
-pub fn delete_unreferenced_resource(conn: &mut Connection, resources_dir: &Path, id: &str) -> AppResult<()> {
+pub fn delete_unreferenced_resource(
+    conn: &mut Connection,
+    resources_dir: &Path,
+    id: &str,
+) -> AppResult<()> {
     require_valid_resource_id(id)?;
-    let referenced: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM note_resource_links WHERE resource_id = ?1)", params![id], |row| row.get(0))?;
-    if referenced { return Err(AppError::InvalidInput("资料已被笔记或表格引用，不能批量删除".into())); }
+    let referenced: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM note_resource_links WHERE resource_id = ?1)",
+        params![id],
+        |row| row.get(0),
+    )?;
+    if referenced {
+        return Err(AppError::InvalidInput(
+            "资料已被笔记或表格引用，不能批量删除".into(),
+        ));
+    }
     delete_resource(conn, resources_dir, id)
 }
 
@@ -922,6 +1359,7 @@ pub fn list_resource_backlinks(conn: &Connection, id: &str) -> AppResult<Vec<Not
 }
 
 /// 删除资料：先删库行，再清理磁盘文件及可能残留的 `.tmp`。
+/// 网页资源的 `<id>.web` 载体文件随行一并删除；本机链接（source_path）不删原文件。
 pub fn delete_resource(conn: &mut Connection, resources_dir: &Path, id: &str) -> AppResult<()> {
     require_valid_resource_id(id)?;
     let stored_name: Option<(String, Option<String>)> = {
@@ -1093,6 +1531,13 @@ pub fn read_resource_preview_with_url(
     id: &str,
     preview_url: Option<String>,
 ) -> AppResult<ResourcePreview> {
+    // 网页资源没有本地文件可预览（正常流程前端不会对 web 行调用，防御性拦截）
+    let item = read_resource_item(conn, id)?;
+    if item.category == ResourceCategory::Web {
+        return Err(AppError::InvalidInput(
+            "网页资源没有本地文件可预览，请通过打开网址操作".to_string(),
+        ));
+    }
     let (item, path) = query_resource_with_path(conn, resources_dir, id)?;
     if !path.exists() {
         return Err(AppError::ResourceNotFound(item.id));
@@ -1181,8 +1626,14 @@ pub fn read_resource_preview_with_url(
     })
 }
 
-/// 用系统默认程序打开资料文件。
+/// 用系统默认程序打开资料文件。网页资源走前端 `openExternalLink` 通道，此处防御性拒绝。
 pub fn open_resource(conn: &Connection, resources_dir: &Path, id: &str) -> AppResult<()> {
+    let item = read_resource_item(conn, id)?;
+    if item.category == ResourceCategory::Web {
+        return Err(AppError::InvalidInput(
+            "网页资源请通过打开网址操作".to_string(),
+        ));
+    }
     let (item, path) = query_resource_with_path(conn, resources_dir, id)?;
     if !path.exists() {
         return Err(AppError::ResourceNotFound(item.id));
@@ -1324,10 +1775,28 @@ mod tests {
             classify_category("png", "image/png"),
             ResourceCategory::Image
         );
+        // 代码扩展 → Other（不再有独立 code 分类）
         assert_eq!(
             classify_category("rs", "text/plain"),
-            ResourceCategory::Code
+            ResourceCategory::Other
         );
+        assert_eq!(
+            classify_category("json", "application/json"),
+            ResourceCategory::Other
+        );
+        // 音频/视频拆分（扩展名与 MIME 双通道）
+        assert_eq!(
+            classify_category("mp3", "audio/mpeg"),
+            ResourceCategory::Audio
+        );
+        assert_eq!(classify_category("opus", ""), ResourceCategory::Audio);
+        assert_eq!(classify_category("", "audio/flac"), ResourceCategory::Audio);
+        assert_eq!(
+            classify_category("mkv", "video/x-matroska"),
+            ResourceCategory::Video
+        );
+        assert_eq!(classify_category("wmv", ""), ResourceCategory::Video);
+        assert_eq!(classify_category("", "video/mp4"), ResourceCategory::Video);
         assert_eq!(
             classify_category("pdf", "application/pdf"),
             ResourceCategory::Document
@@ -1335,6 +1804,10 @@ mod tests {
         assert_eq!(
             classify_category("zip", "application/zip"),
             ResourceCategory::Archive
+        );
+        assert_eq!(
+            classify_category("bin", "application/octet-stream"),
+            ResourceCategory::Other
         );
     }
 
@@ -1497,12 +1970,18 @@ mod tests {
         let mut env = setup();
         let source = env._dir.path().join("large.txt");
         fs::write(&source, vec![b'a'; MAX_TEXT_PREVIEW_BYTES + 1]).unwrap();
-        let prepared = prepare_resource_file_from_path(
-            &env.resources_dir, &source, None, None, None, &[],
-        ).unwrap();
+        let prepared =
+            prepare_resource_file_from_path(&env.resources_dir, &source, None, None, None, &[])
+                .unwrap();
         let item = commit_prepared_resource(&mut env.conn, prepared).unwrap();
         let url = "http://127.0.0.1:9999/resources/test?token=t";
-        let preview = read_resource_preview_with_url(&env.conn, &env.resources_dir, &item.id, Some(url.to_string())).unwrap();
+        let preview = read_resource_preview_with_url(
+            &env.conn,
+            &env.resources_dir,
+            &item.id,
+            Some(url.to_string()),
+        )
+        .unwrap();
         assert_eq!(preview.kind, ResourcePreviewKind::Unsupported);
         assert_eq!(preview.preview_url.as_deref(), Some(url));
         assert!(preview.text_content.is_none());
@@ -1576,9 +2055,15 @@ mod tests {
         assert_eq!(backlinks.len(), 1);
         assert_eq!(backlinks[0].title, "架构总览");
         assert_eq!(backlinks[0].kind, NoteKind::Long);
-        assert_eq!(resource_reference_counts(&env.conn).unwrap().get(&res.id), Some(&1));
+        assert_eq!(
+            resource_reference_counts(&env.conn).unwrap().get(&res.id),
+            Some(&1)
+        );
         assert!(delete_unreferenced_resource(&mut env.conn, &env.resources_dir, &res.id).is_err());
-        assert_eq!(list_resource_backlinks(&env.conn, &res.id).unwrap().len(), 1);
+        assert_eq!(
+            list_resource_backlinks(&env.conn, &res.id).unwrap().len(),
+            1
+        );
     }
 
     #[test]
@@ -1634,5 +2119,491 @@ mod tests {
             Some(encode_base64(&pdf_bytes).as_str())
         );
         assert!(fallback.preview_url.is_none());
+    }
+
+    // -------------------------------------------------------------------------
+    // 网页资源（URL 收藏）
+    // -------------------------------------------------------------------------
+
+    fn web_input(title: &str, url: &str) -> AddWebResourceInput {
+        AddWebResourceInput {
+            title: title.to_string(),
+            url: url.to_string(),
+            description: None,
+            tags: vec![],
+        }
+    }
+
+    #[test]
+    fn require_valid_http_url_matrix() {
+        assert_eq!(
+            require_valid_http_url("  https://example.com/a?q=1  ").unwrap(),
+            "https://example.com/a?q=1"
+        );
+        assert_eq!(
+            require_valid_http_url("HTTP://EXAMPLE.COM").unwrap(),
+            "HTTP://EXAMPLE.COM"
+        );
+        assert!(require_valid_http_url("").is_err());
+        assert!(require_valid_http_url("   ").is_err());
+        assert!(require_valid_http_url("ftp://example.com").is_err());
+        assert!(require_valid_http_url("example.com").is_err());
+        assert!(require_valid_http_url("https://exa mple.com").is_err());
+        assert!(require_valid_http_url("https://a.com/x\n").is_err());
+        let long = format!("https://example.com/{}", "a".repeat(3000));
+        assert!(require_valid_http_url(&long).is_err());
+    }
+
+    #[test]
+    fn add_web_resource_persists_metadata_with_carrier_file() {
+        let mut env = setup();
+        let item = add_web_resource(
+            &mut env.conn,
+            &env.resources_dir,
+            AddWebResourceInput {
+                title: " Rust 官方文档 ".to_string(),
+                url: " https://doc.rust-lang.org/book/ ".to_string(),
+                description: Some(" 入门必读 ".to_string()),
+                tags: vec!["#rust".to_string(), "rust ".to_string(), "教程".to_string()],
+            },
+        )
+        .unwrap();
+
+        // 行字段：category/extension/mime/stored_name/url/source_path + 载体文件真实 hash/size
+        assert_eq!(item.category, ResourceCategory::Web);
+        assert_eq!(item.extension, "web");
+        assert_eq!(item.mime_type, "");
+        assert_eq!(item.source_path, None);
+        assert_eq!(item.url, "https://doc.rust-lang.org/book/");
+        assert_eq!(item.name, "Rust 官方文档");
+        assert_eq!(item.description, "入门必读");
+        assert_eq!(item.tags, vec!["rust".to_string(), "教程".to_string()]);
+
+        // 载体文件存在且内容为 JSON（url + version）
+        let carrier_path = env.resources_dir.join(format!("{}.web", item.id));
+        assert!(carrier_path.exists(), "应落盘载体文件");
+        let raw = fs::read_to_string(&carrier_path).unwrap();
+        assert!(raw.contains(r#""url":"https://doc.rust-lang.org/book/""#), "{raw}");
+        assert!(raw.contains(r#""version":1"#), "{raw}");
+        // sha256/size 与载体文件真实值一致
+        assert_eq!(item.sha256, files::sha256_hex(raw.as_bytes()));
+        assert_eq!(item.size_bytes, raw.len() as i64);
+        assert_eq!(
+            fs::read_dir(&env.resources_dir).unwrap().count(),
+            1,
+            "只应有一个载体文件、无 .tmp 残留"
+        );
+
+        // 落库值与返回值一致（stored_name / sha256 / size / tags_json / url）
+        let (stored, url, tags_json, sha, size): (String, String, String, String, i64) = env
+            .conn
+            .query_row(
+                "SELECT stored_name, url, tags_json, sha256, size_bytes FROM resources WHERE id = ?1",
+                params![item.id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(stored, format!("{}.web", item.id));
+        assert_eq!(url, "https://doc.rust-lang.org/book/");
+        assert_eq!(tags_json, r#"["rust","教程"]"#);
+        assert_eq!(sha, item.sha256);
+        assert_eq!(size, item.size_bytes);
+
+        // 标签写入全局共享词表
+        let shared = crate::notes::service::list_tags(&env.conn).unwrap();
+        assert!(shared.contains(&"rust".to_string()));
+        assert!(shared.contains(&"教程".to_string()));
+
+        // 标题/网址校验
+        assert!(matches!(
+            add_web_resource(&mut env.conn, &env.resources_dir, web_input("  ", "https://a.com")),
+            Err(AppError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            add_web_resource(&mut env.conn, &env.resources_dir, web_input("标题", "  ")),
+            Err(AppError::InvalidInput(_))
+        ));
+
+        // web 行也进列表与反链查询（list/backlinks 复用）
+        assert_eq!(list_resources(&env.conn, None).unwrap().len(), 1);
+        assert!(list_resource_backlinks(&env.conn, &item.id)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn add_web_resource_rejects_invalid_url_without_writing_rows() {
+        let mut env = setup();
+        let overlong = format!("https://a.com/{}", "x".repeat(3000));
+        for bad in [
+            "",
+            "   ",
+            "ftp://example.com/file",
+            "javascript:alert(1)",
+            "https://exa mple.com",
+            overlong.as_str(),
+        ] {
+            let result = add_web_resource(&mut env.conn, &env.resources_dir, web_input("标题", bad));
+            assert!(
+                matches!(result, Err(AppError::InvalidInput(_))),
+                "非法网址应被拒绝: {bad:?}"
+            );
+        }
+        let count: i64 = env
+            .conn
+            .query_row("SELECT COUNT(*) FROM resources", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "校验失败不应写入任何行");
+        assert_eq!(
+            fs::read_dir(&env.resources_dir).unwrap().count(),
+            0,
+            "校验失败不应产生任何载体文件"
+        );
+    }
+
+    #[test]
+    fn update_web_resource_changes_fields_and_keeps_tags_when_none() {
+        let mut env = setup();
+        let item = add_web_resource(
+            &mut env.conn,
+            &env.resources_dir,
+            AddWebResourceInput {
+                title: "旧标题".to_string(),
+                url: "https://old.example.com".to_string(),
+                description: Some("旧备注".to_string()),
+                tags: vec!["资料".to_string()],
+            },
+        )
+        .unwrap();
+        let carrier_path = env.resources_dir.join(format!("{}.web", item.id));
+        let old_sha = item.sha256.clone();
+
+        // tags = None：保留旧标签，标题/网址/备注照常更新
+        let kept = update_web_resource(
+            &mut env.conn,
+            &env.resources_dir,
+            UpdateWebResourceInput {
+                id: item.id.clone(),
+                title: "新标题".to_string(),
+                url: "https://new.example.com/page".to_string(),
+                description: "新备注".to_string(),
+                tags: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(kept.name, "新标题");
+        assert_eq!(kept.url, "https://new.example.com/page");
+        assert_eq!(kept.description, "新备注");
+        assert_eq!(kept.tags, vec!["资料".to_string()]);
+        assert_ne!(
+            kept.updated_at, item.created_at,
+            "update 应刷新 updated_at"
+        );
+        // url 变化 → 载体文件原子重写、hash 变化（同步拾取依据）
+        let raw = fs::read_to_string(&carrier_path).unwrap();
+        assert!(raw.contains("https://new.example.com/page"), "{raw}");
+        assert_ne!(kept.sha256, old_sha, "载体文件 hash 应随 url 更新");
+        assert_eq!(kept.sha256, files::sha256_hex(raw.as_bytes()));
+        assert_eq!(kept.size_bytes, raw.len() as i64);
+
+        // tags 显式给出：全量替换并写共享词表
+        let replaced = update_web_resource(
+            &mut env.conn,
+            &env.resources_dir,
+            UpdateWebResourceInput {
+                id: item.id.clone(),
+                title: "新标题".to_string(),
+                url: "https://new.example.com/page".to_string(),
+                description: "新备注".to_string(),
+                tags: Some(vec!["#收藏".to_string(), " 收藏 ".to_string()]),
+            },
+        )
+        .unwrap();
+        assert_eq!(replaced.tags, vec!["收藏".to_string()]);
+        let shared = crate::notes::service::list_tags(&env.conn).unwrap();
+        assert!(shared.contains(&"收藏".to_string()));
+
+        // 空标题 / 非法网址拒绝
+        assert!(matches!(
+            update_web_resource(
+                &mut env.conn,
+                &env.resources_dir,
+                UpdateWebResourceInput {
+                    id: item.id.clone(),
+                    title: String::new(),
+                    url: "https://new.example.com/page".to_string(),
+                    description: String::new(),
+                    tags: None,
+                }
+            ),
+            Err(AppError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            update_web_resource(
+                &mut env.conn,
+                &env.resources_dir,
+                UpdateWebResourceInput {
+                    id: item.id.clone(),
+                    title: "标题".to_string(),
+                    url: "ftp://nope.example.com".to_string(),
+                    description: String::new(),
+                    tags: None,
+                }
+            ),
+            Err(AppError::InvalidInput(_))
+        ));
+
+        // 目标不存在 → ResourceNotFound
+        assert!(matches!(
+            update_web_resource(
+                &mut env.conn,
+                &env.resources_dir,
+                UpdateWebResourceInput {
+                    id: "00000000-0000-4000-8000-000000000099".to_string(),
+                    title: "标题".to_string(),
+                    url: "https://a.com".to_string(),
+                    description: String::new(),
+                    tags: None,
+                }
+            ),
+            Err(AppError::ResourceNotFound(_))
+        ));
+
+        // 文件型资料不允许走 web 更新通道
+        let file_item = add_resource(
+            &mut env.conn,
+            &env.resources_dir,
+            AddResourceInput {
+                name: "readme.md".to_string(),
+                mime_type: None,
+                description: None,
+                tags: vec![],
+                data_base64: encode_base64(b"hello"),
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            update_web_resource(
+                &mut env.conn,
+                &env.resources_dir,
+                UpdateWebResourceInput {
+                    id: file_item.id.clone(),
+                    title: "标题".to_string(),
+                    url: "https://a.com".to_string(),
+                    description: String::new(),
+                    tags: None,
+                }
+            ),
+            Err(AppError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn web_resource_delete_and_file_guards() {
+        let mut env = setup();
+        let item =
+            add_web_resource(&mut env.conn, &env.resources_dir, web_input("网页", "https://a.com"))
+                .unwrap();
+        let carrier_path = env.resources_dir.join(format!("{}.web", item.id));
+        assert!(carrier_path.exists());
+
+        // web 行调用 open / preview → InvalidInput，且不 panic（载体文件不作为内容打开）
+        assert!(matches!(
+            open_resource(&env.conn, &env.resources_dir, &item.id),
+            Err(AppError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            read_resource_preview(&env.conn, &env.resources_dir, &item.id),
+            Err(AppError::InvalidInput(_))
+        ));
+        // reveal / resolve / read_resource_with_path 走 query_resource_with_path 兜底
+        assert!(matches!(
+            read_resource_with_path(&env.conn, &env.resources_dir, &item.id),
+            Err(AppError::InvalidInput(_))
+        ));
+
+        // 被笔记引用时 delete_unreferenced_resource 拒绝
+        env.conn
+            .execute(
+                "INSERT INTO notes (id, kind, title, status, save_version, created_at, updated_at) \
+                 VALUES ('00000000-0000-4000-8000-000000000011', 'card', '引用笔记', 'draft', 1, 'x', 'x')",
+                [],
+            )
+            .unwrap();
+        env.conn
+            .execute(
+                "INSERT INTO note_resource_links (source_id, resource_id) VALUES ('00000000-0000-4000-8000-000000000011', ?1)",
+                params![item.id],
+            )
+            .unwrap();
+        assert!(delete_unreferenced_resource(&mut env.conn, &env.resources_dir, &item.id).is_err());
+        assert_eq!(list_resources(&env.conn, None).unwrap().len(), 1);
+        assert!(carrier_path.exists());
+
+        // 删除未被引用条目：删行 + 删载体文件，无残留
+        env.conn
+            .execute(
+                "DELETE FROM note_resource_links WHERE resource_id = ?1",
+                params![item.id],
+            )
+            .unwrap();
+        delete_resource(&mut env.conn, &env.resources_dir, &item.id).unwrap();
+        assert_eq!(list_resources(&env.conn, None).unwrap().len(), 0);
+        assert!(!carrier_path.exists(), "载体文件应随行删除");
+        assert_eq!(
+            fs::read_dir(&env.resources_dir).unwrap().count(),
+            0,
+            "不应有 .tmp 残留"
+        );
+    }
+
+    #[test]
+    fn heal_legacy_web_resources_writes_carrier_and_fixes_row() {
+        let mut env = setup();
+        // 造旧格式 web 行：stored_name = web-<uuid>、sha256/size 为空、无载体文件
+        env.conn
+            .execute(
+                "INSERT INTO resources \
+                 (id, name, stored_name, extension, mime_type, size_bytes, sha256, category, description, tags_json, created_at, updated_at, url) \
+                 VALUES ('00000000-0000-4000-8000-00000000abcd', '旧网页', 'web-00000000-0000-4000-8000-00000000abcd', \
+                 'web', '', 0, '', 'web', '', '[]', 'x', 'x', 'https://legacy.example.com')",
+                [],
+            )
+            .unwrap();
+
+        let healed = heal_legacy_web_resources(&mut env.conn, &env.resources_dir).unwrap();
+        assert_eq!(healed, 1);
+
+        // 载体文件按行数据生成
+        let carrier_path = env
+            .resources_dir
+            .join("00000000-0000-4000-8000-00000000abcd.web");
+        assert!(carrier_path.exists(), "自愈应补写载体文件");
+        let raw = fs::read_to_string(&carrier_path).unwrap();
+        assert!(raw.contains("https://legacy.example.com"), "{raw}");
+
+        // 行修正：stored_name/sha256/size 与载体文件一致
+        let (stored, sha, size): (String, String, i64) = env
+            .conn
+            .query_row(
+                "SELECT stored_name, sha256, size_bytes FROM resources WHERE id = '00000000-0000-4000-8000-00000000abcd'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, "00000000-0000-4000-8000-00000000abcd.web");
+        assert_eq!(sha, files::sha256_hex(raw.as_bytes()));
+        assert_eq!(size, raw.len() as i64);
+
+        // 幂等：再次运行无新增
+        let healed_again =
+            heal_legacy_web_resources(&mut env.conn, &env.resources_dir).unwrap();
+        assert_eq!(healed_again, 0);
+    }
+
+    #[test]
+    fn list_resources_filters_web_category() {
+        let mut env = setup();
+        let web =
+            add_web_resource(&mut env.conn, &env.resources_dir, web_input("网页", "https://a.com"))
+                .unwrap();
+        let file_item = add_resource(
+            &mut env.conn,
+            &env.resources_dir,
+            AddResourceInput {
+                name: "readme.md".to_string(),
+                mime_type: None,
+                description: None,
+                tags: vec![],
+                data_base64: encode_base64(b"# doc"),
+            },
+        )
+        .unwrap();
+
+        let web_only = list_resources(&env.conn, Some(ResourceCategory::Web)).unwrap();
+        assert_eq!(web_only.len(), 1);
+        assert_eq!(web_only[0].id, web.id);
+        assert_eq!(web_only[0].category, ResourceCategory::Web);
+        assert_eq!(web_only[0].url, "https://a.com");
+
+        // 文件型资料 url 恒为空串
+        let all = list_resources(&env.conn, None).unwrap();
+        assert_eq!(all.len(), 2);
+        for entry in &all {
+            if entry.id == file_item.id {
+                assert_eq!(entry.url, "", "文件型资料 url 应为空串");
+            }
+        }
+    }
+
+    #[test]
+    fn extract_html_title_matrix() {
+        // 基本 title：首尾空白去除
+        assert_eq!(
+            extract_html_title("<html><head><title>  Rust 官方文档  </title></head></html>"),
+            Some("Rust 官方文档".to_string())
+        );
+        // 大小写混合标签 + 多行内容 + 连续空白折叠
+        assert_eq!(
+            extract_html_title("<HEAD><TITLE>\n注意力\n  机制\t综述</TITLE></HEAD>"),
+            Some("注意力 机制 综述".to_string())
+        );
+        // 实体解码 + 数字实体
+        assert_eq!(
+            extract_html_title(
+                "<title>A &amp; B &lt;C&gt; &quot;D&quot; &#39;E&#39;&nbsp;F &#20013;</title>"
+            ),
+            Some("A & B <C> \"D\" 'E' F 中".to_string())
+        );
+        // 非法数字实体（超 Unicode 码点）保留原文
+        assert_eq!(
+            extract_html_title("<title>x &#999999999999; y</title>"),
+            Some("x &#999999999999; y".to_string())
+        );
+        // 无 title → og:title 回退（property 在前）
+        assert_eq!(
+            extract_html_title(
+                "<html><head><meta property=\"og:title\" content=\"开源指南\"><title/></head></html>"
+            ),
+            Some("开源指南".to_string())
+        );
+        // og:title：content 在前、单引号属性
+        assert_eq!(
+            extract_html_title("<meta content='内容优先' property='og:title'><title>  </title>"),
+            Some("内容优先".to_string())
+        );
+        // 无 title 且无 og:title → None
+        assert_eq!(
+            extract_html_title("<html><body>没有标题</body></html>"),
+            None
+        );
+        // title 为空/纯空白 → None
+        assert_eq!(extract_html_title("<title></title>"), None);
+        assert_eq!(extract_html_title("<title>   </title>"), None);
+        // 超长截断到 200 字符
+        let long_title = "字".repeat(300);
+        let extracted = extract_html_title(&format!("<title>{long_title}</title>"));
+        assert_eq!(extracted.as_ref().map(|s| s.chars().count()), Some(200));
+    }
+
+    #[test]
+    fn fetch_web_page_title_rejects_invalid_url() {
+        // 网络路径不写自动化测试；仅断言 URL 校验先行（违规 → InvalidInput，
+        // 校验分支第一次 poll 即 Ready，用 noop waker 直接驱动）
+        let mut pinned = Box::pin(fetch_web_page_title("ftp://example.com".to_string()));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let result = std::future::Future::poll(pinned.as_mut(), &mut cx);
+        match result {
+            std::task::Poll::Ready(Err(AppError::InvalidInput(_))) => {}
+            other => panic!("非法网址应立即返回 InvalidInput，实际: {other:?}"),
+        }
     }
 }

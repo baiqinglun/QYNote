@@ -54,11 +54,71 @@ impl Default for ResourceSyncRule {
 }
 
 pub fn default_resource_sync_rules() -> BTreeMap<String, ResourceSyncRule> {
-    ["document", "image", "code", "media", "archive", "other"]
-        .into_iter()
-        .map(|key| (key.to_string(), ResourceSyncRule::default()))
-        .collect()
+    // `web` 为网页收藏（`<id>.web` 载体文件仅几百字节）：固定启用、无上限，
+    // 且引擎过滤时不受大小上限约束（D13）。
+    [
+        "document", "image", "audio", "video", "archive", "other", "web",
+    ]
+    .into_iter()
+    .map(|key| (key.to_string(), ResourceSyncRule::default()))
+    .collect()
 }
+
+/// 归一化历史配置的资料同步规则（一次性、幂等，design §10）：
+/// - `media` 键（旧音视频合并分类）→ 其 enabled/max 继承给 `audio` 与 `video`；
+/// - `code` 键（旧代码分类，已并入 other）→ other 缺失时以 code 规则顶替；
+/// - 未知键丢弃；缺失的默认键以默认规则补齐。
+pub(crate) fn normalize_resource_sync_rules(
+    rules: &BTreeMap<String, ResourceSyncRule>,
+) -> BTreeMap<String, ResourceSyncRule> {
+    let mut normalized = default_resource_sync_rules();
+    for (key, rule) in rules {
+        if normalized.contains_key(key) {
+            normalized.insert(key.clone(), rule.clone());
+        }
+    }
+    if let Some(media) = rules.get("media") {
+        for key in ["audio", "video"] {
+            // 显式配置过 audio/video 时以显式值为准
+            if !rules.contains_key(key) {
+                normalized.insert(key.to_string(), media.clone());
+            }
+        }
+    }
+    if let Some(code) = rules.get("code") {
+        // code 内容已并入 other：其规则随内容迁移，覆盖 other
+        normalized.insert("other".to_string(), code.clone());
+    }
+        // web 固定启用、无上限（D13）：无视存量配置中的任何修改
+        normalized.insert(
+            "web".to_string(),
+            ResourceSyncRule {
+                enabled: true,
+                max_size_mb: 0,
+            },
+        );
+        normalized
+    }
+
+    #[test]
+    fn web_rule_is_forced_enabled_unlimited() {
+        let mut rules = default_resource_sync_rules();
+        rules.insert(
+            "web".to_string(),
+            ResourceSyncRule {
+                enabled: false,
+                max_size_mb: 7,
+            },
+        );
+        let normalized = normalize_resource_sync_rules(&rules);
+        assert_eq!(
+            normalized.get("web"),
+            Some(&ResourceSyncRule {
+                enabled: true,
+                max_size_mb: 0,
+            })
+        );
+    }
 
 /// 冲突解决策略（PRD D4）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,10 +228,13 @@ impl SyncConfig {
 }
 
 /// 从 `app_settings` 读取配置；缺失或损坏时返回默认值（未配置态）。
+/// 读取时对资料同步规则做一次性幂等归一化（media→audio/video、code→other、未知键丢弃）。
 pub fn load_sync_config(conn: &Connection) -> SyncConfig {
-    get_setting(conn, SYNC_CONFIG_SETTINGS_KEY)
+    let mut config = get_setting(conn, SYNC_CONFIG_SETTINGS_KEY)
         .and_then(|text| serde_json::from_str::<SyncConfig>(&text).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    config.resource_sync_rules = normalize_resource_sync_rules(&config.resource_sync_rules);
+    config
 }
 
 /// 保存配置（upsert）：先整体校验再落库，返回持久化后的配置。
@@ -214,14 +277,85 @@ mod tests {
     #[test]
     fn old_config_defaults_to_all_resource_categories_unlimited() {
         let config: SyncConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(config.resource_sync_rules.len(), 6);
+        assert_eq!(config.resource_sync_rules.len(), 7);
         assert!(config
             .resource_sync_rules
             .values()
             .all(|rule| rule.enabled && rule.max_size_mb == 0));
+        // web（网页收藏载体文件）固定启用、无上限；引擎过滤时不受大小上限约束（D13）
+        let web_rule = config
+            .resource_sync_rules
+            .get("web")
+            .unwrap_or_else(|| panic!("default_resource_sync_rules 应包含 web key"));
+        assert!(web_rule.enabled && web_rule.max_size_mb == 0);
+        // 新默认键：audio/video 取代 code/media
+        assert!(config.resource_sync_rules.contains_key("audio"));
+        assert!(config.resource_sync_rules.contains_key("video"));
+        assert!(!config.resource_sync_rules.contains_key("code"));
+        assert!(!config.resource_sync_rules.contains_key("media"));
         let roundtrip: SyncConfig =
             serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
         assert_eq!(roundtrip, config);
+    }
+
+    #[test]
+    fn legacy_rules_normalize_media_split_and_code_merge() {
+        let custom = |enabled: bool, max: u32| ResourceSyncRule { enabled, max_size_mb: max };
+        let mut legacy = BTreeMap::new();
+        legacy.insert("document".to_string(), custom(false, 10));
+        legacy.insert("media".to_string(), custom(true, 50));
+        legacy.insert("code".to_string(), custom(false, 20));
+        legacy.insert("archive".to_string(), custom(true, 0));
+        legacy.insert("other".to_string(), custom(true, 5));
+        legacy.insert("ghost".to_string(), custom(true, 99)); // 未知键应丢弃
+
+        let normalized = normalize_resource_sync_rules(&legacy);
+        // 仅默认七键
+        assert_eq!(normalized.len(), 7);
+        assert!(normalized.contains_key("web"));
+        // 已知键原样保留
+        assert_eq!(normalized.get("document"), Some(&custom(false, 10)));
+        // media → audio/video 继承
+        assert_eq!(normalized.get("audio"), Some(&custom(true, 50)));
+        assert_eq!(normalized.get("video"), Some(&custom(true, 50)));
+        // code 规则并入 other（覆盖）
+        assert_eq!(normalized.get("other"), Some(&custom(false, 20)));
+        // 未知键丢弃
+        assert!(!normalized.contains_key("ghost"));
+        // 幂等：对归一化结果再归一化不变
+        let twice = normalize_resource_sync_rules(&normalized);
+        assert_eq!(twice, normalized);
+    }
+
+    #[test]
+    fn load_sync_config_normalizes_legacy_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = setup(dir.path());
+        // 直接写入未归一化的旧配置 JSON（media/code 键 + 旧上限）
+        let legacy_json = format!(
+            r#"{{"endpoint":"","bucket":"","prefix":"","accessKeyId":"","accessKeySecret":"",
+                "conflictStrategy":"preserveCopy","autoSyncMinutes":10,
+                "resourceSyncRules":{{"document":{{"enabled":true,"maxSizeMb":0}},
+                "image":{{"enabled":true,"maxSizeMb":0}},"media":{{"enabled":false,"maxSizeMb":100}},
+                "code":{{"enabled":true,"maxSizeMb":30}},"archive":{{"enabled":true,"maxSizeMb":0}},
+                "other":{{"enabled":true,"maxSizeMb":0}}}}}}"#
+        );
+        save_setting(&conn, SYNC_CONFIG_SETTINGS_KEY, &legacy_json).unwrap();
+
+        let config = load_sync_config(&conn);
+        assert_eq!(
+            config.resource_sync_rules.get("audio"),
+            Some(&ResourceSyncRule { enabled: false, max_size_mb: 100 })
+        );
+        assert_eq!(
+            config.resource_sync_rules.get("video"),
+            Some(&ResourceSyncRule { enabled: false, max_size_mb: 100 })
+        );
+        assert_eq!(
+            config.resource_sync_rules.get("other"),
+            Some(&ResourceSyncRule { enabled: true, max_size_mb: 30 })
+        );
+        assert!(config.resource_sync_rules.contains_key("web"));
     }
 
     fn setup(dir: &std::path::Path) -> Connection {

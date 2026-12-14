@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { documentTabKey, WORKSPACE_TAB, type DocumentTab } from "../lib/workspaceTabs";
-import { CardIcon, CanvasIcon, DiagramIcon, DocumentIcon, LayoutGridIcon, LockIcon, PanelLeftIcon, SketchIcon, TableIcon, XIcon } from "./Icons";
+import { CardIcon, CanvasIcon, DiagramIcon, DocumentIcon, DrawioIcon, LayoutGridIcon, LockIcon, PanelLeftIcon, SketchIcon, TableIcon, XIcon } from "./Icons";
 import type { NoteKind } from "../lib/types";
 
 interface Props {
@@ -60,7 +60,7 @@ export function WorkspaceTabsBar({ onOpenNavigation, tabs, lockedTabs, active, t
         const title = titleFor(tab);
         const isActive = active === key;
         const kind = tab.kind === "note" ? noteKindFor(tab.id) : undefined;
-        const Icon = tab.kind === "canvas" ? CanvasIcon : tab.kind === "flowchart" ? DiagramIcon : tab.kind === "sketch" ? SketchIcon : kind === "table" ? TableIcon : kind === "long" ? DocumentIcon : CardIcon;
+        const Icon = tab.kind === "canvas" ? CanvasIcon : tab.kind === "flowchart" ? DiagramIcon : tab.kind === "sketch" ? SketchIcon : tab.kind === "drawio" ? DrawioIcon : kind === "table" ? TableIcon : kind === "long" ? DocumentIcon : CardIcon;
         return <div key={key} onContextMenu={(event) => { event.preventDefault(); setMenu({ key, x: event.clientX, y: event.clientY }); }} ref={(element) => { if (element) tabRefs.current.set(key, element); else tabRefs.current.delete(key); }} className="workspace-tab" data-active={isActive}>
           <button type="button" aria-current={isActive ? "page" : undefined} title={title} onClick={() => onActivate(key)} className="workspace-tab__label text-[13px]">
             <span className="workspace-tab__icon" data-kind={kind}><Icon size={13} /></span>

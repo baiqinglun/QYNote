@@ -61,6 +61,7 @@ interface NavigationRailProps {
   canvasesCount: number;
   flowchartsCount: number;
   sketchesCount: number;
+  drawiosCount: number;
   /** 是否渲染底部日历（桌面 rail 专用，移动端 CompactDialog 不放，v1） */
   showCalendar: boolean;
   /** 日历点击日期：切换到日记视图并定位该日期（无则进入新建态） */
@@ -75,6 +76,7 @@ interface NavigationRailProps {
   onCreateNote: (kind: NoteKind) => void;
   onCreateFlowchart: () => void;
   onCreateSketch: () => void;
+  onCreateDrawio: () => void;
   /** 打开模板选择对话框（「+」菜单「从模板新建…」入口） */
   onOpenTemplates: () => void;
   onOpenImport: (mode: "card" | "long" | "auto") => void;
@@ -443,6 +445,7 @@ export function NavigationRail({
   canvasesCount,
   flowchartsCount,
   sketchesCount,
+  drawiosCount,
   showCalendar,
   onDiaryDateSelect,
   onCreateCanvas,
@@ -455,6 +458,7 @@ export function NavigationRail({
   onCreateNote,
   onCreateFlowchart,
   onCreateSketch,
+  onCreateDrawio,
   onOpenTemplates,
   onOpenImport,
   onOpenPipeline,
@@ -614,8 +618,8 @@ export function NavigationRail({
           <NavItem
             active={isDirectNoteView && kindFilter === "all"}
             label="全部"
-            title="显示全部卡片、长笔记、表格、画布、流程图与手绘"
-            count={counts.total + canvasesCount + flowchartsCount + sketchesCount}
+            title="显示全部卡片、长笔记、表格、画布、流程图、手绘与 DrawIO"
+            count={counts.total + canvasesCount + flowchartsCount + sketchesCount + drawiosCount}
             icon={<LayoutGridIcon size={15} />}
             onClick={() => onKindFilter("all")}
           />
@@ -660,11 +664,13 @@ export function NavigationRail({
             onCreate={onCreateSketch}
           />
           <NavItem
-            active={activeSection === "drawio"}
+            active={isDirectNoteView && kindFilter === "drawio"}
             label="DrawIO"
             title="离线 drawio 图表：新建空白图或导入 .drawio 文件编辑"
+            count={drawiosCount}
             icon={<DrawioIcon size={15} />}
-            onClick={() => onSelectSection("drawio")}
+            onClick={() => onKindFilter("drawio")}
+            onCreate={onCreateDrawio}
           />
           <NavItem
             active={isDirectNoteView && kindFilter === "flowchart"}

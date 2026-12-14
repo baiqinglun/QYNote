@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/tauri-rust.md", "reason": "对照后端契约核查：camelCase 镜像、AppError code、UUID 校验、绑定 SQL、错误矩阵"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "核查质量红线：无 ! 断言、显式类型、无 any"}
+{"file": ".trellis/tasks/12-06-web-resource/research.md", "reason": "对照注册点清单与关键结论查遗漏（MCP 分支、sync 默认规则 key、LinkPickerPopover 副标题等易漏点）"}
+{"file": ".trellis/spec/shared/git-conventions.md", "reason": "提交信息格式规范（3.4 提交阶段使用）"}

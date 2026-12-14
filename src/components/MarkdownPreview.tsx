@@ -618,6 +618,20 @@ function renderInlineNodes(
           </mark>
         );
       }
+      case "underline": {
+        return (
+          <u key={key} className="underline decoration-current underline-offset-2">
+            {renderInlineNodes(
+              node.children,
+              notesById,
+              onNavigateNote,
+              resourcesById,
+              onNavigateResource,
+              onUploadResourceImage,
+            )}
+          </u>
+        );
+      }
       case "noteLink": {
         const target = notesById.get(node.noteId);
         if (target) {

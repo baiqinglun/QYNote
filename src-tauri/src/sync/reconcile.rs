@@ -220,6 +220,7 @@ pub fn reconcile(
                 description,
                 mime_type,
                 tags,
+                url,
             } = meta
             else {
                 continue;
@@ -242,11 +243,20 @@ pub fn reconcile(
             let tags_json = serde_json::to_string(&normalized_tags)
                 .map_err(|err| AppError::Storage(format!("序列化资料标签失败: {err}")))?;
 
-            let existing: Option<(String, String, String, String, String)> = tx
+            let existing: Option<(String, String, String, String, String, String)> = tx
                 .query_row(
-                    "SELECT name, category, description, mime_type, tags_json FROM resources WHERE id = ?1",
+                    "SELECT name, category, description, mime_type, tags_json, url FROM resources WHERE id = ?1",
                     params![id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                        ))
+                    },
                 )
                 .ok();
             match existing {
@@ -254,8 +264,8 @@ pub fn reconcile(
                     let now = now_rfc3339();
                     tx.execute(
                         "INSERT INTO resources \
-                         (id, name, stored_name, extension, mime_type, size_bytes, sha256, category, description, tags_json, created_at, updated_at) \
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                         (id, name, stored_name, extension, mime_type, size_bytes, sha256, category, description, tags_json, created_at, updated_at, url) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)",
                         params![
                             id,
                             name.trim(),
@@ -267,25 +277,27 @@ pub fn reconcile(
                             category,
                             description,
                             tags_json,
-                            now
+                            now,
+                            url
                         ],
                     )?;
                     crate::resources::service::register_shared_tags(&tx, &normalized_tags)?;
                     report.resources_inserted.push(id);
                 }
-                Some((old_name, old_category, old_description, old_mime, old_tags_json)) => {
+                Some((old_name, old_category, old_description, old_mime, old_tags_json, old_url)) => {
                     let old_tags = crate::resources::service::parse_tags_json(&old_tags_json);
                     if old_name == name.trim()
                         && old_category == *category
                         && old_description == *description
                         && old_mime == *mime_type
                         && old_tags == normalized_tags
+                        && old_url == *url
                     {
                         continue;
                     }
                     tx.execute(
                         "UPDATE resources SET name = ?1, category = ?2, description = ?3, \
-                         mime_type = ?4, tags_json = ?5, sha256 = ?6, size_bytes = ?7, updated_at = ?8 WHERE id = ?9",
+                         mime_type = ?4, tags_json = ?5, sha256 = ?6, size_bytes = ?7, url = ?8, updated_at = ?9 WHERE id = ?10",
                         params![
                             name.trim(),
                             category,
@@ -294,6 +306,7 @@ pub fn reconcile(
                             tags_json,
                             entry.sha256,
                             size_bytes,
+                            url,
                             now_rfc3339(),
                             id
                         ],
@@ -442,6 +455,10 @@ mod tests {
     }
 
     fn resource_entry(path: &str, name: &str) -> ManifestEntry {
+        resource_entry_with_url(path, name, "")
+    }
+
+    fn resource_entry_with_url(path: &str, name: &str, url: &str) -> ManifestEntry {
         ManifestEntry {
             path: path.to_string(),
             sha256: "hash".to_string(),
@@ -454,6 +471,7 @@ mod tests {
                 description: "备注".to_string(),
                 mime_type: "image/png".to_string(),
                 tags: vec![],
+                url: url.to_string(),
             }),
         }
     }
@@ -689,6 +707,56 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stored, "conflict-33333333-4444-4ddd-8eee-555555555555.png");
+    }
+
+    #[test]
+    fn web_carrier_entry_builds_row_with_url_and_conflict_copy_tolerates() {
+        let (mut conn, dir) = setup();
+        let resources_dir = dir.path();
+        let id = "77777777-8888-4ccc-8ddd-999999999999";
+        let stored = format!("{id}.web");
+        let carrier = br#"{"url":"https://cloud.example.com","version":1}"#;
+        std::fs::write(resources_dir.join(&stored), carrier).unwrap();
+
+        // web 载体条目 → 建行并写入 url
+        let entries = vec![resource_entry_with_url(
+            &format!("resources/{stored}"),
+            "云端网页",
+            "https://cloud.example.com",
+        )];
+        let report = reconcile(&mut conn, &entries, resources_dir).unwrap();
+        assert_eq!(report.resources_inserted, vec![id.to_string()]);
+        assert!(report.errors.is_empty());
+        let (row_url, extension, size): (String, String, i64) = conn
+            .query_row(
+                "SELECT url, extension, size_bytes FROM resources WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row_url, "https://cloud.example.com");
+        assert_eq!(extension, "web");
+        assert_eq!(size, carrier.len() as i64);
+
+        // url 变化触发 UPDATE；一致则跳过
+        let changed = vec![resource_entry_with_url(
+            &format!("resources/{stored}"),
+            "云端网页",
+            "https://changed.example.com",
+        )];
+        let report = reconcile(&mut conn, &changed, resources_dir).unwrap();
+        assert_eq!(report.resources_updated, vec![id.to_string()]);
+        let again = reconcile(&mut conn, &changed, resources_dir).unwrap();
+        assert!(again.resources_updated.is_empty());
+
+        // conflict-*.web 副本：按现有容错路径解析建行，不 panic
+        let copy_id = "88888888-9999-4ccc-8ddd-aaaaaaaaaaaa";
+        let copy_path = format!("resources/conflict-{copy_id}.web");
+        std::fs::write(resources_dir.join(&format!("conflict-{copy_id}.web")), b"{}").unwrap();
+        let copies = vec![resource_entry_with_url(&copy_path, "网页（冲突副本）", "")];
+        let report = reconcile(&mut conn, &copies, resources_dir).unwrap();
+        assert_eq!(report.resources_inserted, vec![copy_id.to_string()]);
+        assert!(report.errors.is_empty());
     }
 
     #[test]

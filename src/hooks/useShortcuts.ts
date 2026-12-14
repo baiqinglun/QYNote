@@ -1,73 +1,88 @@
 import { useSyncExternalStore } from "react";
+import {
+  DEFAULT_SHORTCUTS,
+  FORMAT_SHORTCUT_ACTIONS,
+  SHORTCUT_ACTIONS,
+  shortcutFromEvent,
+  type ShortcutAction,
+  type ShortcutBinding,
+} from "../lib/shortcutsCore";
 
-export const SHORTCUT_ACTIONS = [
-  { id: "create-card", label: "新建卡片", scope: "全局" },
-  { id: "create-note", label: "新建长笔记", scope: "全局" },
-  { id: "create-table", label: "新建表格", scope: "全局" },
-  { id: "create-canvas", label: "新建画布", scope: "全局" },
-  { id: "create-flowchart", label: "新建流程图", scope: "全局" },
-  { id: "create-sketch", label: "新建手绘", scope: "全局" },
-  { id: "search", label: "搜索笔记标题", scope: "全局" },
-  { id: "navigation", label: "展开或收起侧栏", scope: "全局" },
-  { id: "ai", label: "打开或关闭 AI 助手", scope: "全局" },
-  { id: "save", label: "保存当前笔记", scope: "编辑器" },
-  { id: "save-version", label: "保存并更新版本", scope: "编辑器" },
-  { id: "insert-link", label: "插入笔记链接", scope: "编辑器" },
-  { id: "canvas-undo", label: "画布白板撤销", scope: "画布" },
-  { id: "canvas-redo", label: "画布白板重做", scope: "画布" },
-] as const;
-export type ShortcutAction = (typeof SHORTCUT_ACTIONS)[number]["id"];
-export interface ShortcutBinding { id: string; action: ShortcutAction; combo: string }
-const DEFAULTS: ShortcutBinding[] = [
-  { id: "card", action: "create-card", combo: "Mod+N" },
-  { id: "note", action: "create-note", combo: "Mod+Shift+N" },
-  { id: "search", action: "search", combo: "Mod+K" },
-  { id: "navigation", action: "navigation", combo: "Mod+\\" },
-  { id: "ai", action: "ai", combo: "Mod+I" },
-  { id: "save", action: "save", combo: "Mod+S" },
-  { id: "version", action: "save-version", combo: "Mod+Shift+S" },
-  { id: "link", action: "insert-link", combo: "Mod+L" },
-  { id: "undo", action: "canvas-undo", combo: "Mod+Z" },
-  { id: "redo", action: "canvas-redo", combo: "Mod+Y" },
-  { id: "redo-alt", action: "canvas-redo", combo: "Mod+Shift+Z" },
-];
+export {
+  DEFAULT_SHORTCUTS,
+  displayShortcut,
+  findShortcutConflicts,
+  SHORTCUT_ACTIONS,
+  shortcutFromEvent,
+  shortcutScope,
+  type ShortcutAction,
+  type ShortcutBinding,
+  type ShortcutConflict,
+} from "../lib/shortcutsCore";
+
 const KEY = "qynote-shortcuts";
+const VERSION_KEY = "qynote-shortcuts-version";
+/** 2 = 行内格式快捷键（加粗/斜体/下划线/高亮/行内代码）并入统一配置。 */
+const CONFIG_VERSION = "2";
 const EVENT = "qynote-shortcuts-change";
 const actions = new Set<string>(SHORTCUT_ACTIONS.map((action) => action.id));
+const formatActions = new Set<string>(FORMAT_SHORTCUT_ACTIONS);
+
+function parseStored(raw: string): ShortcutBinding[] {
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) return DEFAULT_SHORTCUTS;
+  return parsed.filter((item): item is ShortcutBinding => item && typeof item.id === "string" && actions.has(item.action) && typeof item.combo === "string");
+}
 
 function read(): ShortcutBinding[] {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw === null) return DEFAULTS;
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return DEFAULTS;
-    return parsed.filter((item): item is ShortcutBinding => item && typeof item.id === "string" && actions.has(item.action) && typeof item.combo === "string");
-  } catch { return DEFAULTS; }
+    if (raw === null) return DEFAULT_SHORTCUTS;
+    let stored = parseStored(raw);
+    // 旧版本配置（无版本标记）缺少新增的行内格式默认项：一次性并入并打版本，
+    // 之后用户删除这些项不会被再次补回。
+    if (localStorage.getItem(VERSION_KEY) !== CONFIG_VERSION) {
+      const known = new Set(stored.map((binding) => binding.action));
+      const additions = DEFAULT_SHORTCUTS.filter(
+        (binding) => formatActions.has(binding.action) && !known.has(binding.action),
+      );
+      if (additions.length > 0) stored = [...stored, ...additions];
+      try {
+        localStorage.setItem(KEY, JSON.stringify(stored));
+        localStorage.setItem(VERSION_KEY, CONFIG_VERSION);
+      } catch {
+        /* 存储不可用：本次会话仍按合并结果使用 */
+      }
+    }
+    return stored;
+  } catch {
+    return DEFAULT_SHORTCUTS;
+  }
 }
+
 let bindings = read();
+
 function subscribe(listener: () => void): () => void {
   const onStorage = (event: StorageEvent) => { if (event.key === KEY || event.key === null) { bindings = read(); window.dispatchEvent(new Event(EVENT)); } };
   window.addEventListener(EVENT, listener);
   window.addEventListener("storage", onStorage);
   return () => { window.removeEventListener(EVENT, listener); window.removeEventListener("storage", onStorage); };
 }
-export function useShortcuts(): ShortcutBinding[] { return useSyncExternalStore(subscribe, () => bindings, () => DEFAULTS); }
+
+export function useShortcuts(): ShortcutBinding[] { return useSyncExternalStore(subscribe, () => bindings, () => DEFAULT_SHORTCUTS); }
+
 export function setShortcuts(value: ShortcutBinding[]): void {
   bindings = value;
-  try { localStorage.setItem(KEY, JSON.stringify(value)); } catch { /* 当前会话仍可使用 */ }
+  try {
+    localStorage.setItem(KEY, JSON.stringify(value));
+    localStorage.setItem(VERSION_KEY, CONFIG_VERSION);
+  } catch { /* 当前会话仍可使用 */ }
   window.dispatchEvent(new Event(EVENT));
 }
-export function resetShortcuts(): void { setShortcuts(DEFAULTS); }
 
-export function shortcutFromEvent(event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "isComposing">): string | null {
-  if (event.isComposing || !(event.ctrlKey || event.metaKey || event.altKey)) return null;
-  let key = event.code.startsWith("Key") ? event.code.slice(3) : event.code.startsWith("Digit") ? event.code.slice(5) : event.code === "Backslash" ? "\\" : event.key;
-  if (["Control", "Meta", "Shift", "Alt", "AltGraph"].includes(key)) return null;
-  if (key.length === 1) key = key.toUpperCase();
-  return [event.ctrlKey || event.metaKey ? "Mod" : "", event.altKey ? "Alt" : "", event.shiftKey ? "Shift" : "", key].filter(Boolean).join("+");
-}
+export function resetShortcuts(): void { setShortcuts(DEFAULT_SHORTCUTS); }
+
 export function matchesShortcut(event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "isComposing">, action: ShortcutAction): boolean {
   const combo = shortcutFromEvent(event);
   return combo !== null && bindings.some((binding) => binding.action === action && binding.combo === combo);
 }
-export function displayShortcut(combo: string): string { return combo.replace(/^Mod(?=\+)/, "Ctrl"); }

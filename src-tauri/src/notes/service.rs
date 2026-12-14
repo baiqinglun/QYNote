@@ -1422,7 +1422,7 @@ pub fn list_note_links(conn: &Connection, id: &str) -> AppResult<NoteLinksResult
     let outgoing_resources = {
         let mut stmt = conn.prepare(
             "SELECT nrl.resource_id, r.id, r.name, r.extension, r.mime_type, r.size_bytes, r.sha256, \
-             r.category, r.description, r.tags_json, r.created_at, r.updated_at \
+             r.category, r.description, r.tags_json, r.created_at, r.updated_at, r.url \
              FROM note_resource_links nrl \
              LEFT JOIN resources r ON r.id = nrl.resource_id \
              WHERE nrl.source_id = ?1 \
@@ -1442,6 +1442,7 @@ pub fn list_note_links(conn: &Connection, id: &str) -> AppResult<NoteLinksResult
                 row.get::<_, Option<String>>(9)?,
                 row.get::<_, Option<String>>(10)?,
                 row.get::<_, Option<String>>(11)?,
+                row.get::<_, Option<String>>(12)?,
             ))
         })?;
         let mut list = Vec::new();
@@ -1459,6 +1460,7 @@ pub fn list_note_links(conn: &Connection, id: &str) -> AppResult<NoteLinksResult
                 tags_raw,
                 created_at,
                 updated_at,
+                url,
             ) = row?;
             let resource = match (
                 rid,
@@ -1472,6 +1474,7 @@ pub fn list_note_links(conn: &Connection, id: &str) -> AppResult<NoteLinksResult
                 tags_raw,
                 created_at,
                 updated_at,
+                url,
             ) {
                 (
                     Some(rid),
@@ -1485,6 +1488,7 @@ pub fn list_note_links(conn: &Connection, id: &str) -> AppResult<NoteLinksResult
                     Some(tags_raw),
                     Some(created_at),
                     Some(updated_at),
+                    Some(url),
                 ) => {
                     let category = ResourceCategory::from_str(&category_raw).map_err(|err| {
                         AppError::Storage(format!("数据库中的资料分类非法: {err}"))
@@ -1502,6 +1506,7 @@ pub fn list_note_links(conn: &Connection, id: &str) -> AppResult<NoteLinksResult
                         created_at,
                         updated_at,
                         source_path: None,
+                        url,
                     })
                 }
                 _ => None,
@@ -2287,7 +2292,10 @@ mod tests {
         assert!(report.rolled_back.is_empty());
         assert!(report.committed.is_empty());
         assert_eq!(report.conflicts.len(), 1);
-        assert_eq!(report.conflicts[0].temporary_hash.as_deref(), Some(commit.content_hash.as_str()));
+        assert_eq!(
+            report.conflicts[0].temporary_hash.as_deref(),
+            Some(commit.content_hash.as_str())
+        );
 
         // 后续保存也不能覆盖待恢复的临时文件。
         let mut retry = save_input(&note, "后续编辑");

@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/backend/tauri-rust.md", "reason": "后端权威契约：命令层薄转发、serde camelCase、AppError 线格式、UUID 先校验后碰路径、SQL 绑定参数、cargo PATH 注意事项"}
+{"file": ".trellis/spec/shared/code-quality.md", "reason": "通用质量规则：禁 ! 断言、显式类型标注、提交前检查清单"}
+{"file": ".trellis/tasks/12-06-web-resource/research.md", "reason": "resources 域与关联机制调研报告：全部改动点的 file:line 地图、注册点清单、测试约定与无文件语义先例"}

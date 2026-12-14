@@ -27,6 +27,15 @@ for (const [format, marker] of [["bold", "**"], ["italic", "*"], ["highlight", "
   if (view.state.selection.main.from !== 0 || view.state.selection.main.to !== 2) throw new Error(`${format} 切换后应保持选区`);
 }
 {
+  // 下划线使用成对 HTML 标签，创建与取消都应往返干净
+  const view = editor("文字", 0, 2);
+  toggleInlineFormat(view, "underline");
+  expectDoc(view, "<u>文字</u>");
+  toggleInlineFormat(view, "underline");
+  expectDoc(view, "文字");
+  if (view.state.selection.main.from !== 0 || view.state.selection.main.to !== 2) throw new Error("underline 切换后应保持选区");
+}
+{
   const view = editor("**hello world**", 8, 13);
   toggleInlineFormat(view, "bold");
   expectDoc(view, "**hello** world");

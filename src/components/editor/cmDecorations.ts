@@ -105,6 +105,8 @@ const INLINE_CODE_CLASS = "cm-md-inlinecode";
 const MATH_INLINE_CLASS = "cm-md-math-inline";
 /** R14 stretch：`==高亮==` 内容 chip（预览侧 bg-highlight/85 对齐） */
 const HIGHLIGHT_CLASS = "cm-md-inlinehighlight";
+/** 行内 HTML 下划线 `<u>`/`<ins>` 内容样式（预览侧 <u> 对齐） */
+const UNDERLINE_CLASS = "cm-md-underline";
 /** R14 列表标记（bullet/序号）着色 */
 const LIST_MARK_CLASS = "cm-md-listmark";
 
@@ -477,6 +479,71 @@ export function collectMarkdownDecorations(params: {
     },
   });
 
+  const underlineExcluded: OffsetRange[] = [];
+  params.tree.iterate({
+    from,
+    to,
+    enter: (nodeRef) => {
+      if (nodeRef.name === "InlineCode" || nodeRef.name === "FencedCode" || nodeRef.name === "CodeBlock") {
+        underlineExcluded.push({ from: nodeRef.from, to: nodeRef.to });
+      }
+    },
+  });
+  specs.push(...collectUnderlineSpecs({ doc, from, to, excluded: underlineExcluded, activeLineRanges }));
+
+  return specs;
+}
+
+/**
+ * 行内 HTML 下划线（`<u>…</u>` / `<ins>…</ins>`）：隐藏标签并给内容加下划线。
+ * 标签文本不是 lezer 语法节点，故按文本配对扫描；行内代码/代码块内跳过；
+ * 光标所在行的标签保留可见（与 R7 标记隐藏一致）。
+ */
+function collectUnderlineSpecs(params: {
+  doc: string;
+  from: number;
+  to: number;
+  excluded: readonly OffsetRange[];
+  activeLineRanges: readonly OffsetRange[];
+}): MdDecorationSpec[] {
+  const specs: MdDecorationSpec[] = [];
+  const { doc, from, to, excluded, activeLineRanges } = params;
+  const slice = doc.slice(from, to);
+  const tokenRe = /<(\/?)(u|ins)>/gi;
+  const stack: { name: string; start: number; end: number }[] = [];
+  let match: RegExpExecArray | null = null;
+  while ((match = tokenRe.exec(slice)) !== null) {
+    const start = from + match.index;
+    const end = start + match[0].length;
+    if (overlapsAny({ from: start, to: end }, excluded)) {
+      continue;
+    }
+    const name = (match[2] ?? "").toLowerCase();
+    if (match[1] === "") {
+      stack.push({ name, start, end });
+      continue;
+    }
+    let openIndex = -1;
+    for (let index = stack.length - 1; index >= 0; index -= 1) {
+      if (stack[index]?.name === name) {
+        openIndex = index;
+        break;
+      }
+    }
+    const open = openIndex >= 0 ? stack.splice(openIndex, 1)[0] : undefined;
+    if (open === undefined) {
+      continue;
+    }
+    if (open.end < start) {
+      specs.push({ kind: "style", cls: UNDERLINE_CLASS, from: open.end, to: start });
+    }
+    if (!touchesActiveRange(open.start, open.end, activeLineRanges)) {
+      specs.push({ kind: "replace", from: open.start, to: open.end });
+    }
+    if (!touchesActiveRange(start, end, activeLineRanges)) {
+      specs.push({ kind: "replace", from: start, to: end });
+    }
+  }
   return specs;
 }
 

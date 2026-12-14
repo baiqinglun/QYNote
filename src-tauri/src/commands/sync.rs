@@ -11,9 +11,9 @@ use tauri::{AppHandle, State};
 use crate::error::{AppError, AppResult};
 use crate::storage::library::{LibraryRuntime, LibraryState};
 use crate::sync::config::{self, ConflictStrategy, ResourceSyncRule, SyncConfig};
-use std::collections::BTreeMap;
 use crate::sync::engine::{self, SyncLastRunRecord, SyncRunGuard};
 use crate::sync::s3::{S3Client, S3Ops};
+use std::collections::BTreeMap;
 
 fn lock_library(state: &LibraryState) -> AppResult<std::sync::MutexGuard<'_, LibraryRuntime>> {
     state

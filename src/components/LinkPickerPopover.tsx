@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { KIND_LABELS, RESOURCE_CATEGORY_LABELS } from "../lib/constants";
 import type { NoteSummary, ResourceItem } from "../lib/types";
-import { CardIcon, DocumentIcon, FileIcon, ImageIcon, SearchIcon, TableIcon, XIcon } from "./Icons";
+import { CardIcon, DocumentIcon, FileIcon, GlobeIcon, ImageIcon, SearchIcon, TableIcon, XIcon } from "./Icons";
 
 interface LinkPickerPopoverProps {
   isOpen: boolean;
@@ -252,14 +252,25 @@ export function LinkPickerPopover({
                     <span className="flex min-w-0 items-center gap-2">
                       {isImage ? (
                         <ImageIcon size={13} className="shrink-0 text-card" />
+                      ) : res.category === "web" ? (
+                        <GlobeIcon size={13} className="shrink-0 text-success" />
                       ) : (
                         <FileIcon size={13} className="shrink-0 text-accent" />
                       )}
                       <span className="truncate font-medium">{res.name}</span>
                     </span>
-                    <span className="shrink-0 text-[10px] text-fg-muted">
-                      资料·{RESOURCE_CATEGORY_LABELS[res.category]}
-                    </span>
+                    {res.category === "web" ? (
+                      <span
+                        className="max-w-[45%] shrink-0 truncate text-[10px] text-fg-muted"
+                        title={res.url}
+                      >
+                        {res.url}
+                      </span>
+                    ) : (
+                      <span className="shrink-0 text-[10px] text-fg-muted">
+                        资料·{RESOURCE_CATEGORY_LABELS[res.category]}
+                      </span>
+                    )}
                   </button>
                   {isImage ? (
                     <button

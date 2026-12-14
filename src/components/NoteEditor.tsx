@@ -1,7 +1,7 @@
 import { useWorkspaceViewMotion } from "../hooks/useWorkspaceViewMotion";
 import { useEditorWidth } from "../hooks/useEditorWidth";
 import { useAutoSave, useAutoSaveEnabled } from "../hooks/useAutoSave";
-import { matchesShortcut } from "../hooks/useShortcuts";
+import { displayShortcut, matchesShortcut, useShortcuts, type ShortcutAction } from "../hooks/useShortcuts";
 import { SlidingWorkspacePanel } from "./SlidingWorkspacePanel";
 import { CompactDialog } from "./CompactDialog";
 import {
@@ -19,6 +19,7 @@ import { EditorView, keymap, placeholder } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
 import {
   useAddResource,
+  useAddResourceFromPath,
   useDeleteNote,
   useNote,
   usePicgoConfig,
@@ -45,6 +46,7 @@ import {
 } from "../lib/latexHints";
 import type { ListKind } from "../lib/listEdit";
 import { extractHeadings, type OutlineHeading } from "../lib/markdown";
+import { resourceReferenceMarkdown } from "../lib/resourceRef";
 import { TABLE_INSERT_TEMPLATE } from "../lib/tableEdit";
 import {
   applyResourceImageRefAt,
@@ -63,6 +65,7 @@ import type {
 } from "../lib/types";
 import { AppError } from "../lib/types";
 import { CmEditor, type CmEditorHandle, type CmSelection } from "./editor/CmEditor";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { toggleListCommand } from "./editor/cmListCommands";
 import { toggleInlineFormat, toggleLineFormat } from "./editor/cmFormatToggle";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -393,6 +396,13 @@ function NoteEditor({
 }: NoteEditorProps): JSX.Element {
   const editorWidth = useEditorWidth();
   const autoSaveEnabled = useAutoSaveEnabled();
+  /** 键盘快捷键配置（设置页可改）：行内格式快捷键实时下发给 CmEditor 匹配 */
+  const shortcuts = useShortcuts();
+  /** 工具栏提示用：按当前配置显示实际组合键，未绑定则省略。 */
+  const formatShortcutHint = (action: ShortcutAction): string => {
+    const binding = shortcuts.find((item) => item.action === action);
+    return binding ? `（${displayShortcut(binding.combo)}）` : "";
+  };
   const contentWidth = editorWidth === 0 ? "100%" : `${editorWidth}px`;
   const [title, setTitle] = useState(note.title);
   // 类型创建后不可更改（UI 无切换入口），只读持有初始值用于保存与徽标展示
@@ -440,6 +450,10 @@ function NoteEditor({
   // PicGo 图床：配置常开拉取（单个轻量设置查询）决定粘贴行为；入库 mutation 供粘贴管线复用
   const picgoConfigQuery = usePicgoConfig();
   const addResourceMutation = useAddResource();
+  /** 拖入文件按本地路径复制入库（流式，避免整文件读入内存） */
+  const addResourceFromPathMutation = useAddResourceFromPath();
+  /** Tauri 原生拖放悬停态：指针落在编辑/预览区域时显示「松开入库」提示 */
+  const [fileDragOver, setFileDragOver] = useState(false);
   /** 批量上传运行态（非 null 即运行中：按钮禁用并展示进度 done/total） */
   const [picgoBatch, setPicgoBatch] = useState<{ done: number; total: number } | null>(null);
   /** 粘贴图片行为：配置未就绪时按保守默认「存到资源库」处理 */
@@ -1075,6 +1089,91 @@ function NoteEditor({
   const showEditorPane = editorMode === "edit";
   const showPreviewPane = editorMode === "preview";
 
+  /**
+   * 拖入文件管线：Tauri 原生拖放提供绝对路径，按路径流式复制入资料库后
+   * 在光标处插入 resource:// 引用（图片用 ![] 内嵌，其余用 [] 链接）。
+   * 指针不在编辑/预览区域内的拖放不接管。
+   */
+  const dropImportRef = useRef<{
+    importPath: (path: string) => Promise<ResourceItem>;
+    insert: (snippet: string) => void;
+    notice: (message: string) => void;
+  }>({
+    importPath: () => Promise.reject(new Error("拖入管线尚未就绪")),
+    insert: () => {},
+    notice: () => {},
+  });
+  dropImportRef.current = {
+    importPath: (path) => addResourceFromPathMutation.mutateAsync({ path }),
+    insert: insertSnippetAtCursor,
+    notice: (message) => {
+      onTransientNotice?.(message);
+    },
+  };
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    const pointerInsidePane = (position?: { x: number; y: number }): boolean => {
+      const pane = editorPaneRef.current;
+      if (!pane) return false;
+      if (!position) return true;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = pane.getBoundingClientRect();
+      const x = position.x / dpr;
+      const y = position.y / dpr;
+      return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    };
+    const importDroppedPaths = async (paths: string[]): Promise<void> => {
+      const { importPath, insert, notice } = dropImportRef.current;
+      const snippets: string[] = [];
+      const failures: string[] = [];
+      for (const path of paths) {
+        const fileName = path.split(/[\\/]/).pop() ?? path;
+        try {
+          const created = await importPath(path);
+          snippets.push(resourceReferenceMarkdown(created));
+        } catch (error) {
+          failures.push(`${fileName}（${toErrorMessage(error)}）`);
+        }
+      }
+      if (snippets.length > 0) insert(snippets.join("\n"));
+      if (snippets.length > 0 && failures.length > 0) {
+        notice(`已插入 ${snippets.length} 个文件；失败：${failures.join("；")}`);
+      } else if (failures.length > 0) {
+        notice(`拖入文件入库失败：${failures.join("；")}`);
+      } else if (snippets.length > 0) {
+        notice(`已存入资料库并插入 ${snippets.length} 个文件`);
+      }
+    };
+    try {
+      void getCurrentWebview()
+        .onDragDropEvent((event) => {
+          const payload = event.payload;
+          if (payload.type === "enter" || payload.type === "over") {
+            setFileDragOver(pointerInsidePane(payload.position));
+          } else if (payload.type === "leave") {
+            setFileDragOver(false);
+          } else if (payload.type === "drop") {
+            const inside = pointerInsidePane(payload.position);
+            setFileDragOver(false);
+            if (inside && payload.paths.length > 0) void importDroppedPaths(payload.paths);
+          }
+        })
+        .then((fn) => {
+          if (disposed) fn();
+          else unlisten = fn;
+        })
+        .catch(() => {});
+    } catch {
+      // 纯浏览器预览环境没有 Tauri Webview，忽略原生拖放绑定
+    }
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
   const mathContext = useMemo(() => {
     if (!latexHintsEnabled || !showEditorPane || cursorPos === null) {
       return null;
@@ -1585,7 +1684,7 @@ function NoteEditor({
                 type="button"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => runInlineFormat("bold")}
-                title="加粗"
+                title={`加粗${formatShortcutHint("format-bold")}`}
                 aria-label="加粗"
                 className="rounded p-1 text-fg-muted hover:bg-hover hover:text-fg"
               >
@@ -1595,7 +1694,7 @@ function NoteEditor({
                 type="button"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => runInlineFormat("italic")}
-                title="斜体"
+                title={`斜体${formatShortcutHint("format-italic")}`}
                 aria-label="斜体"
                 className="rounded p-1 text-fg-muted hover:bg-hover hover:text-fg"
               >
@@ -1605,7 +1704,7 @@ function NoteEditor({
                 type="button"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => runInlineFormat("highlight")}
-                title="高亮 (==文本==)"
+                title={`高亮 (==文本==)${formatShortcutHint("format-highlight")}`}
                 aria-label="高亮"
                 className="rounded p-1 text-fg-muted hover:bg-hover hover:text-fg"
               >
@@ -1669,7 +1768,7 @@ function NoteEditor({
                 type="button"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => runInlineFormat("code")}
-                title="行内代码"
+                title={`行内代码${formatShortcutHint("format-code")}`}
                 aria-label="行内代码"
                 className="rounded p-1 text-fg-muted hover:bg-hover hover:text-fg"
               >
@@ -1763,7 +1862,14 @@ function NoteEditor({
         ) : null}
 
         {/* 编辑与预览区域（D7：两态互斥渲染，无分栏） */}
-        <div ref={editorPaneRef} className="flex min-h-0 flex-1">
+        <div ref={editorPaneRef} className="relative flex min-h-0 flex-1">
+          {fileDragOver ? (
+            <div className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-lg border-2 border-dashed border-accent bg-accent-soft/50">
+              <span className="rounded-md bg-card px-4 py-2 text-sm font-medium text-accent shadow-sm">
+                松开以存入资料库并插入引用
+              </span>
+            </div>
+          ) : null}
           {showEditorPane ? (
             <div className="flex min-h-0 flex-1 flex-col">
               {/* 与预览一致的正文排版及 spellcheck=false
@@ -1778,6 +1884,7 @@ function NoteEditor({
                   notesById={notesById}
                   resourcesById={resourcesById}
                   handleRef={editorHandleRef}
+                  formatShortcuts={shortcuts}
                   onPasteImage={(file) => {
                     void handlePastedImage(file, file.type);
                     return true;

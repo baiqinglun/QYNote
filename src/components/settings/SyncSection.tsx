@@ -24,11 +24,16 @@ interface SyncSectionProps {
 }
 
 type Feedback = { level: "ok" | "error"; text: string } | null;
+/** 附件类目：可配置启用与大小上限 */
 const RESOURCE_CATEGORIES: [ResourceSyncCategory, string][] = [
-  ["document", "文档"], ["image", "图片"], ["code", "代码"],
-  ["media", "音视频"], ["archive", "压缩包"], ["other", "其他"],
+  ["document", "文档"], ["image", "图片"], ["audio", "音频"],
+  ["video", "视频"], ["archive", "压缩包"], ["other", "其他"],
 ];
-const DEFAULT_RULES = Object.fromEntries(RESOURCE_CATEGORIES.map(([key]) => [key, { enabled: true, maxSizeMb: 0 }])) as ResourceSyncRules;
+/** 网页收藏（`<id>.web` 载体文件）固定启用且不受大小上限约束（D13），单独渲染 */
+const WEB_CATEGORY_KEY: ResourceSyncCategory = "web";
+const DEFAULT_RULES = Object.fromEntries(
+  [...RESOURCE_CATEGORIES.map(([key]) => key), WEB_CATEGORY_KEY].map((key) => [key, { enabled: true, maxSizeMb: 0 }]),
+) as ResourceSyncRules;
 
 const CONFLICT_STRATEGY_OPTIONS: {
   value: ConflictStrategy;
@@ -389,6 +394,13 @@ export function SyncSection({ isOpen }: SyncSectionProps): JSX.Element {
                 </div>
               </div>
             ))}
+            <div className="grid grid-cols-[minmax(5rem,7rem)_minmax(0,1fr)] items-center gap-3 text-xs text-fg">
+              <span>网页</span>
+              <div className="flex min-w-0 flex-wrap items-center gap-3">
+                <input type="checkbox" aria-label="同步网页" checked disabled />
+                <span className="text-fg-muted">固定同步，不限制大小</span>
+              </div>
+            </div>
           </fieldset>
           {feedback ? (
             <div

@@ -12,8 +12,8 @@
 //! `run_sync_core` 与 Tauri 无耦合（`SyncLocalOps` 抽象锁内操作、`S3Ops`
 //! 抽象远端），全流程可注入内存假实现做单测。
 
-use std::path::{Path, PathBuf};
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -31,8 +31,8 @@ use super::config::ConflictStrategy;
 use super::config::{self, SyncConfig, SYNC_LAST_RUN_SETTINGS_KEY};
 use super::manifest::{
     build_merged_manifest, load_local_manifest, parse_remote_manifest, plan_sync,
-    save_local_manifest, scan_local, validate_sync_path, ConflictWinner, CopySource, Manifest,
-    EntryMeta, ManifestEntry, SyncPlan, LOCAL_MANIFEST_FILE, SYNC_DIR_NAME,
+    save_local_manifest, scan_local, validate_sync_path, ConflictWinner, CopySource, EntryMeta,
+    Manifest, ManifestEntry, SyncPlan, LOCAL_MANIFEST_FILE, SYNC_DIR_NAME,
 };
 use super::reconcile::{self, ReconcileReport};
 use super::s3::{S3Client, S3Ops};
@@ -275,44 +275,93 @@ pub async fn run_sync_core<S: S3Ops, L: SyncLocalOps>(
     let remote = fetch_remote_manifest(config, client).await?;
     let now_ms = chrono::Utc::now().timestamp_millis();
     // 排除整条路径，避免把未参与同步的文件误判为删除。
-    let mut excluded: HashSet<String> = scan.entries.iter().chain(&remote.entries)
+    let mut excluded: HashSet<String> = scan
+        .entries
+        .iter()
+        .chain(&remote.entries)
         .filter(|entry| entry.path.starts_with("resources/"))
         .filter(|entry| {
             let category = match &entry.meta {
                 Some(EntryMeta::Resource { category, .. }) => category.as_str(),
                 _ => "other",
             };
-            let rule = config.resource_sync_rules.get(category)
+            let rule = config
+                .resource_sync_rules
+                .get(category)
                 .or_else(|| config.resource_sync_rules.get("other"));
             match rule {
                 Some(rule) if !rule.enabled => true,
-                Some(rule) if rule.max_size_mb > 0 && !entry.tombstone =>
-                    entry.size_bytes.map_or(true, |size| size > u64::from(rule.max_size_mb) * 1024 * 1024),
+                // web（网页收藏载体文件，仅几百字节）固定参与同步，不受大小上限约束（D13）
+                Some(_) if category == "web" => false,
+                Some(rule) if rule.max_size_mb > 0 && !entry.tombstone => {
+                    entry.size_bytes.map_or(true, |size| {
+                        size > u64::from(rule.max_size_mb) * 1024 * 1024
+                    })
+                }
                 _ => false,
             }
-        }).map(|entry| entry.path.clone()).collect();
+        })
+        .map(|entry| entry.path.clone())
+        .collect();
     for entry in &baseline.entries {
-        if !entry.path.starts_with("resources/") { continue; }
+        if !entry.path.starts_with("resources/") {
+            continue;
+        }
         let category = match &entry.meta {
             Some(EntryMeta::Resource { category, .. }) => category.as_str(),
             _ => "other",
         };
-        if config.resource_sync_rules.get(category).or_else(|| config.resource_sync_rules.get("other"))
-            .is_some_and(|rule| !rule.enabled || (rule.max_size_mb > 0 && !entry.tombstone && entry.size_bytes.is_some_and(|size| size > u64::from(rule.max_size_mb) * 1024 * 1024))) {
+        let excluded_by_rule = config
+            .resource_sync_rules
+            .get(category)
+            .or_else(|| config.resource_sync_rules.get("other"))
+            .is_some_and(|rule| {
+                !rule.enabled
+                    || (category != "web"
+                        && rule.max_size_mb > 0
+                        && !entry.tombstone
+                        && entry
+                            .size_bytes
+                            .is_some_and(|size| size > u64::from(rule.max_size_mb) * 1024 * 1024))
+            });
+        if excluded_by_rule {
             excluded.insert(entry.path.clone());
         }
     }
     let filtered = |manifest: &Manifest| Manifest {
         version: manifest.version,
-        entries: manifest.entries.iter().filter(|entry| !excluded.contains(&entry.path)).cloned().collect(),
+        entries: manifest
+            .entries
+            .iter()
+            .filter(|entry| !excluded.contains(&entry.path))
+            .cloned()
+            .collect(),
     };
-    let plan = plan_sync(&filtered(&scan), &filtered(&baseline), &filtered(&remote), config.conflict_strategy, now_ms);
+    let plan = plan_sync(
+        &filtered(&scan),
+        &filtered(&baseline),
+        &filtered(&remote),
+        config.conflict_strategy,
+        now_ms,
+    );
     let merged = build_merged_manifest(&filtered(&baseline), &plan);
     // 远端清单和本地基线对排除项各自保留原状。
     let mut remote_merged = merged.clone();
-    remote_merged.entries.extend(remote.entries.iter().filter(|entry| excluded.contains(&entry.path)).cloned());
+    remote_merged.entries.extend(
+        remote
+            .entries
+            .iter()
+            .filter(|entry| excluded.contains(&entry.path))
+            .cloned(),
+    );
     let mut local_merged = merged;
-    local_merged.entries.extend(baseline.entries.iter().filter(|entry| excluded.contains(&entry.path)).cloned());
+    local_merged.entries.extend(
+        baseline
+            .entries
+            .iter()
+            .filter(|entry| excluded.contains(&entry.path))
+            .cloned(),
+    );
     progress(
         "compare",
         format!(
@@ -361,7 +410,10 @@ pub async fn run_sync_core<S: S3Ops, L: SyncLocalOps>(
             ))
         })?;
         if files::sha256_hex(&bytes) != upload.entry.sha256 {
-            return Err(AppError::Storage(format!("同步期间文件已更改，请重试: {}", upload.path)));
+            return Err(AppError::Storage(format!(
+                "同步期间文件已更改，请重试: {}",
+                upload.path
+            )));
         }
         client
             .put_object(&object_key(config, &upload.path), &bytes)
@@ -412,8 +464,15 @@ pub async fn run_sync_core<S: S3Ops, L: SyncLocalOps>(
             .await?
             .ok_or_else(|| AppError::Storage(format!("远端对象缺失: {}", download.path)))?;
         if files::sha256_hex(&bytes) != download.entry.sha256
-            || download.entry.size_bytes.is_some_and(|size| size != bytes.len() as u64) {
-            return Err(AppError::Storage(format!("远端文件与同步清单不一致: {}", download.path)));
+            || download
+                .entry
+                .size_bytes
+                .is_some_and(|size| size != bytes.len() as u64)
+        {
+            return Err(AppError::Storage(format!(
+                "远端文件与同步清单不一致: {}",
+                download.path
+            )));
         }
         write_local_file(&local_abs_path(root, &download.path), &bytes)?;
     }
@@ -886,6 +945,7 @@ mod tests {
                 description: String::new(),
                 mime_type: "image/png".to_string(),
                 tags: vec![],
+                url: String::new(),
             }),
         }
     }
@@ -1045,10 +1105,16 @@ mod tests {
         let bytes = vec![42; 1024 * 1024 + 1];
         std::fs::write(env.paths.root.join(path), &bytes).unwrap();
         let mut cfg = config();
-        cfg.resource_sync_rules.get_mut("other").unwrap().max_size_mb = 1;
+        cfg.resource_sync_rules
+            .get_mut("other")
+            .unwrap()
+            .max_size_mb = 1;
         assert!(run(&mut env, &cfg).unwrap().uploads.is_empty());
         assert!(env.s3.get(path).is_none());
-        cfg.resource_sync_rules.get_mut("other").unwrap().max_size_mb = 0;
+        cfg.resource_sync_rules
+            .get_mut("other")
+            .unwrap()
+            .max_size_mb = 0;
         assert_eq!(run(&mut env, &cfg).unwrap().uploads, vec![path]);
         assert_eq!(env.s3.get(path).unwrap(), bytes);
         cfg.resource_sync_rules.get_mut("other").unwrap().enabled = false;
@@ -1057,6 +1123,65 @@ mod tests {
         assert!(env.s3.get(path).is_some());
         assert!(env.s3.remote_manifest().entry(path).is_some());
         assert!(read_local_manifest(&env).entry(path).is_some());
+    }
+
+    #[test]
+    fn web_carrier_syncs_regardless_of_size_limit_and_carries_url_meta() {
+        let mut env = setup_env();
+        let item = crate::resources::service::add_web_resource(
+            &mut env.conn,
+            &env.paths.resources_dir,
+            crate::resources::model::AddWebResourceInput {
+                title: "网页".to_string(),
+                url: "https://example.com".to_string(),
+                description: None,
+                tags: vec![],
+            },
+        )
+        .unwrap();
+        let carrier_key = format!("resources/{}.web", item.id);
+
+        // D13：即便误配了 web 的大小上限，载体文件仍参与同步（web 不受大小约束）
+        let mut cfg = config();
+        cfg.resource_sync_rules
+            .get_mut("web")
+            .unwrap()
+            .max_size_mb = 1;
+        let report = run(&mut env, &cfg).unwrap();
+        assert_eq!(report.uploads, vec![carrier_key.clone()], "{report:?}");
+        assert!(env.s3.get(&carrier_key).is_some());
+
+        // 上传的 manifest meta 带 url 字段
+        let meta = env
+            .s3
+            .remote_manifest()
+            .entry(&carrier_key)
+            .and_then(|entry| entry.meta.clone())
+            .unwrap();
+        match meta {
+            crate::sync::manifest::EntryMeta::Resource { url, category, .. } => {
+                assert_eq!(url, "https://example.com");
+                assert_eq!(category, "web");
+            }
+            other => panic!("web 载体 meta 缺失: {other:?}"),
+        }
+
+        // 禁用 web 规则 → 新库中的载体文件不再上传（enabled 语义保留）
+        let mut fresh = setup_env();
+        crate::resources::service::add_web_resource(
+            &mut fresh.conn,
+            &fresh.paths.resources_dir,
+            crate::resources::model::AddWebResourceInput {
+                title: "另一网页".to_string(),
+                url: "https://other.example.com".to_string(),
+                description: None,
+                tags: vec![],
+            },
+        )
+        .unwrap();
+        cfg.resource_sync_rules.get_mut("web").unwrap().enabled = false;
+        let report = run(&mut fresh, &cfg).unwrap();
+        assert!(report.uploads.is_empty(), "{report:?}");
     }
 
     #[test]
@@ -1523,7 +1648,17 @@ mod tests {
         let mut fresh = setup_env();
         *fresh.s3.objects.lock().unwrap() = env.s3.objects.lock().unwrap().clone();
         assert_eq!(run(&mut fresh, &cfg).unwrap().downloads, vec![path]);
-        assert_eq!(std::fs::read_to_string(fresh.paths.templates_dir.join("ai-prompts").join(format!("{id}.md"))).unwrap(), content);
+        assert_eq!(
+            std::fs::read_to_string(
+                fresh
+                    .paths
+                    .templates_dir
+                    .join("ai-prompts")
+                    .join(format!("{id}.md"))
+            )
+            .unwrap(),
+            content
+        );
     }
 
     // ---- 互斥标志 ----

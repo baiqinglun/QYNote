@@ -67,6 +67,7 @@ import {
   DrawioIcon,
   SpinnerIcon,
   TableIcon,
+  UploadIcon,
   XIcon,
 } from "./Icons";
 import { SketchGridCard } from "./SketchGridCard";
@@ -136,6 +137,8 @@ interface NoteGridViewProps {
   drawiosLoading: boolean;
   onOpenDrawio: (fileName: string) => void;
   onCreateDrawio: () => void;
+  /** 导入 .drawio 文件（校验与落盘在 App 层，导入即新建并打开） */
+  onImportDrawio: (file: File) => void;
   onRenameDrawio: (fileName: string, newTitle: string) => void;
   onOpenSketch: (fileName: string) => void;
   onCreateSketch: () => void;
@@ -220,6 +223,7 @@ export function NoteGridView({
   drawiosLoading,
   onOpenDrawio,
   onCreateDrawio,
+  onImportDrawio,
   onRenameDrawio,
   onUpdateDrawioMeta,
   onDeleteDrawio,
@@ -240,6 +244,7 @@ export function NoteGridView({
   );
   const loadMoreRef = useRef<HTMLDivElement>(null);
   const gridScrollRef = useRef<HTMLDivElement>(null);
+  const drawioImportInputRef = useRef<HTMLInputElement>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [showBulkActions, setShowBulkActions] = useState(false);
   const [bulkProgress, setBulkProgress] = useState({ completed: 0, total: 0 });
@@ -785,14 +790,25 @@ export function NoteGridView({
               <span>新建流程图</span>
             </button>
           ) : isDrawioOnly ? (
-            <button
-              type="button"
-              onClick={onCreateDrawio}
-              className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg shadow-sm transition-opacity hover:opacity-90"
-            >
-              <PlusIcon size={13} />
-              <span>新建图表</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => drawioImportInputRef.current?.click()}
+                title="导入 .drawio 文件（导入即新建一张图表）"
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-elevated px-3 py-1.5 text-xs font-medium text-fg shadow-sm transition-colors hover:bg-hover"
+              >
+                <UploadIcon size={13} />
+                <span>导入 .drawio</span>
+              </button>
+              <button
+                type="button"
+                onClick={onCreateDrawio}
+                className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg shadow-sm transition-opacity hover:opacity-90"
+              >
+                <PlusIcon size={13} />
+                <span>新建图表</span>
+              </button>
+            </>
           ) : isSketchOnly ? (
             <button
               type="button"
@@ -805,6 +821,21 @@ export function NoteGridView({
           ) : null}
         </div>
       </header>
+
+      {/* 隐藏的 .drawio 导入入口（drawio-only 头部/空态按钮触发；校验与落盘在 App 层） */}
+      <input
+        ref={drawioImportInputRef}
+        type="file"
+        accept=".drawio"
+        className="hidden"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file !== undefined) {
+            onImportDrawio(file);
+          }
+        }}
+      />
 
       {/* 多维筛选工具条 */}
       <div className="note-grid-controls shrink-0 space-y-2 border-b border-border-subtle bg-list/40 px-3 py-2 lg:px-6 lg:py-3">
@@ -943,13 +974,20 @@ export function NoteGridView({
               ) : isDrawioOnly ? (
                 <>
                   <p className="text-sm text-fg-secondary">还没有 DrawIO 图表</p>
-                  <div className="mt-4 flex justify-center">
+                  <div className="mt-4 flex justify-center gap-2">
                     <button
                       type="button"
                       onClick={onCreateDrawio}
                       className="rounded-md bg-accent px-3.5 py-1.5 text-xs font-medium text-accent-fg hover:opacity-90"
                     >
                       新建第一个图表
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => drawioImportInputRef.current?.click()}
+                      className="rounded-md border border-border bg-elevated px-3.5 py-1.5 text-xs font-medium text-fg hover:bg-hover"
+                    >
+                      导入 .drawio
                     </button>
                   </div>
                 </>

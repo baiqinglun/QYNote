@@ -2,7 +2,12 @@ import { motion, useReducedMotion } from "motion/react";
 import { workspaceEnter, workspaceExit } from "../lib/motionTiming";
 import { useCompactLayout } from "../hooks/useCompactLayout";
 import { useEffect, useState } from "react";
-import { useResourceBacklinks, useResourcePreview, useUpdateResource } from "../hooks";
+import {
+  useResourceBacklinks,
+  useResourcePreview,
+  useUpdateResource,
+  useUpdateWebResource,
+} from "../hooks";
 import { api } from "../lib/api";
 import { KIND_LABELS, RESOURCE_CATEGORY_LABELS } from "../lib/constants";
 import {
@@ -13,6 +18,7 @@ import {
   parseTags,
 } from "../lib/format";
 import type { ResourceItem } from "../lib/types";
+import { normalizeUrlInput, validateHttpUrl } from "../lib/webResource";
 import {
   ArrowDownLeftIcon,
   CardIcon,
@@ -22,7 +28,9 @@ import {
   ExternalLinkIcon,
   FileIcon,
   FolderOpenIcon,
+  GlobeIcon,
   ImageIcon,
+  LinkIcon,
   SpinnerIcon,
   TableIcon,
   TrashIcon,
@@ -50,8 +58,11 @@ export function ResourceDetailPanel({
   const previewQuery = useResourcePreview(resource.id, Boolean(resource.sourcePath));
   const backlinksQuery = useResourceBacklinks(resource.id);
   const updateMutation = useUpdateResource();
+  const updateWebMutation = useUpdateWebResource();
 
+  const isWeb = resource.category === "web";
   const [name, setName] = useState(resource.name);
+  const [urlDraft, setUrlDraft] = useState(resource.url);
   const [description, setDescription] = useState(resource.description);
   const [tags, setTags] = useState<string[]>(resource.tags);
   const [tagDraft, setTagDraft] = useState("");
@@ -61,9 +72,10 @@ export function ResourceDetailPanel({
 
   useEffect(() => {
     setName(resource.name);
+    setUrlDraft(resource.url);
     setDescription(resource.description);
     setFeedback(null);
-  }, [resource.id, resource.name, resource.description]);
+  }, [resource.id, resource.name, resource.url, resource.description]);
 
   useEffect(() => {
     setTags(resource.tags);
@@ -73,12 +85,13 @@ export function ResourceDetailPanel({
   const isDirty =
     name !== resource.name ||
     description !== resource.description ||
-    tagDraft.trim() !== "";
+    tagDraft.trim() !== "" ||
+    (isWeb && urlDraft !== resource.url);
 
   const handleSaveMeta = () => {
     const trimmedName = name.trim();
     if (trimmedName === "") {
-      setFeedback({ level: "error", text: "文件名不能为空" });
+      setFeedback({ level: "error", text: isWeb ? "标题不能为空" : "文件名不能为空" });
       return;
     }
     const parsedDraft = parseTags(tagDraft);
@@ -89,6 +102,35 @@ export function ResourceDetailPanel({
       setTagDraft("");
     }
     setFeedback(null);
+    if (isWeb) {
+      const normalizedUrl = normalizeUrlInput(urlDraft);
+      const urlError = validateHttpUrl(normalizedUrl);
+      if (urlError !== null) {
+        setFeedback({ level: "error", text: urlError });
+        return;
+      }
+      updateWebMutation.mutate(
+        {
+          id: resource.id,
+          title: trimmedName,
+          url: normalizedUrl,
+          description: description.trim(),
+          tags: nextTags,
+        },
+        {
+          onSuccess: () => {
+            setFeedback({ level: "ok", text: "已更新网页信息" });
+          },
+          onError: (err) => {
+            setFeedback({
+              level: "error",
+              text: err instanceof Error ? err.message : "保存失败",
+            });
+          },
+        },
+      );
+      return;
+    }
     updateMutation.mutate(
       {
         id: resource.id,
@@ -113,6 +155,29 @@ export function ResourceDetailPanel({
   const handleTagsChange = (nextTags: string[]) => {
     setTags(nextTags);
     setFeedback(null);
+    const onSuccess = () => {
+      setFeedback({ level: "ok", text: "已更新标签" });
+    };
+    const onError = (err: Error) => {
+      setTags(resource.tags);
+      setFeedback({
+        level: "error",
+        text: err instanceof Error ? err.message : "标签更新失败",
+      });
+    };
+    if (isWeb) {
+      updateWebMutation.mutate(
+        {
+          id: resource.id,
+          title: resource.name,
+          url: resource.url,
+          description: resource.description,
+          tags: nextTags,
+        },
+        { onSuccess, onError },
+      );
+      return;
+    }
     updateMutation.mutate(
       {
         id: resource.id,
@@ -120,18 +185,7 @@ export function ResourceDetailPanel({
         description: resource.description,
         tags: nextTags,
       },
-      {
-        onSuccess: () => {
-          setFeedback({ level: "ok", text: "已更新标签" });
-        },
-        onError: (err) => {
-          setTags(resource.tags);
-          setFeedback({
-            level: "error",
-            text: err instanceof Error ? err.message : "标签更新失败",
-          });
-        },
-      },
+      { onSuccess, onError },
     );
   };
 
@@ -150,7 +204,28 @@ export function ResourceDetailPanel({
     }
   };
 
+  const handleCopyUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(resource.url);
+      setFeedback({ level: "ok", text: "已复制网址" });
+    } catch {
+      setFeedback({ level: "error", text: "复制到剪贴板失败" });
+    }
+  };
+
   const handleOpenExternal = async () => {
+    // 网页资源直接走系统浏览器打开网址（协议白名单）
+    if (isWeb) {
+      try {
+        await api.openExternalLink(resource.url);
+      } catch (err) {
+        setFeedback({
+          level: "error",
+          text: err instanceof Error ? err.message : "打开网页失败",
+        });
+      }
+      return;
+    }
     try {
       await api.openResource(resource.id);
     } catch (err) {
@@ -204,7 +279,24 @@ export function ResourceDetailPanel({
       </div>
 
       <div className="scrollable flex-1 space-y-4 overflow-y-auto p-4" style={{ scrollbarGutter: "stable" }}>
-        {/* 内置预览区域 */}
+        {/* 内置预览区域；网页资源以 URL 区块替代文件预览 */}
+        {isWeb ? (
+          <div className="rounded-lg border border-border bg-canvas p-3.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-fg-secondary">
+              <GlobeIcon size={13} className="text-success" />
+              <span>网页地址</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleOpenExternal()}
+              title={`打开 ${resource.url}`}
+              className="mt-2 flex w-full items-start gap-1.5 break-all rounded-md px-1 py-0.5 text-left text-xs text-accent transition-colors hover:bg-hover hover:underline"
+            >
+              <LinkIcon size={12} className="mt-0.5 shrink-0" />
+              <span className="break-all">{resource.url}</span>
+            </button>
+          </div>
+        ) : (
         <div className="overflow-hidden rounded-lg border border-border bg-canvas">
           {previewQuery.isLoading ? (
             <div className="flex h-44 items-center justify-center gap-2 text-xs text-fg-muted">
@@ -264,8 +356,39 @@ export function ResourceDetailPanel({
             </div>
           )}
         </div>
+        )}
 
         {/* 快捷外部与引用操作 */}
+        {isWeb ? (
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => void handleOpenExternal()}
+              className="col-span-2 inline-flex items-center justify-center gap-1.5 rounded-md bg-accent px-2.5 py-1.5 text-xs font-medium text-accent-fg transition-opacity hover:opacity-90"
+            >
+              <ExternalLinkIcon size={13} />
+              <span>打开网页</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyUrl()}
+              title={resource.url}
+              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-border bg-elevated px-2.5 py-1.5 text-xs font-medium text-fg transition-colors hover:bg-hover"
+            >
+              <CopyIcon size={13} />
+              <span>复制 URL</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyMarkdownRef(false)}
+              title={`复制 [${resource.name}](resource://${resource.id})`}
+              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-border bg-elevated px-2.5 py-1.5 text-xs font-medium text-fg transition-colors hover:bg-hover"
+            >
+              <CopyIcon size={13} />
+              <span>复制引用链接</span>
+            </button>
+          </div>
+        ) : (
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
@@ -306,6 +429,7 @@ export function ResourceDetailPanel({
             </button>
           ) : null}
         </div>
+        )}
 
         {/* 元信息与标签编辑 */}
         <div className="space-y-3 rounded-lg border border-border-subtle bg-elevated p-3.5">
@@ -327,7 +451,7 @@ export function ResourceDetailPanel({
               htmlFor="resource-name-input"
               className="block text-[11px] font-medium text-fg-secondary"
             >
-              文件名称
+              {isWeb ? "标题" : "文件名称"}
             </label>
             <input
               id="resource-name-input"
@@ -337,6 +461,25 @@ export function ResourceDetailPanel({
               className="mt-1 w-full rounded-md border border-border bg-canvas px-2.5 py-1.5 text-xs text-fg focus:border-accent focus:outline-none"
             />
           </div>
+
+          {isWeb ? (
+            <div>
+              <label
+                htmlFor="resource-url-input"
+                className="block text-[11px] font-medium text-fg-secondary"
+              >
+                网址
+              </label>
+              <input
+                id="resource-url-input"
+                type="text"
+                value={urlDraft}
+                onChange={(event) => setUrlDraft(event.target.value)}
+                spellCheck={false}
+                className="mt-1 w-full rounded-md border border-border bg-canvas px-2.5 py-1.5 text-xs text-fg focus:border-accent focus:outline-none"
+              />
+            </div>
+          ) : null}
 
           <div>
             <label
@@ -373,15 +516,16 @@ export function ResourceDetailPanel({
             <button
               type="button"
               onClick={handleSaveMeta}
-              disabled={!isDirty || updateMutation.isPending}
+              disabled={!isDirty || updateMutation.isPending || updateWebMutation.isPending}
               className="rounded-md bg-accent px-3 py-1 text-xs font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-40"
             >
-              {updateMutation.isPending ? "保存中…" : "保存信息"}
+              {updateMutation.isPending || updateWebMutation.isPending ? "保存中…" : "保存信息"}
             </button>
           </div>
         </div>
 
-        {/* 只读属性表 */}
+        {/* 只读属性表；网页资源无盘上文件属性，隐藏 */}
+        {!isWeb ? (
         <dl className="space-y-1.5 rounded-lg border border-border-subtle bg-elevated/60 p-3.5 text-[11px]">
           <div className="flex justify-between gap-2">
             <dt className="text-fg-muted">分类</dt>
@@ -414,6 +558,7 @@ export function ResourceDetailPanel({
             </dd>
           </div>
         </dl>
+        ) : null}
 
         {/* 被引用（反向链接） */}
         <section className="rounded-lg border border-border-subtle bg-elevated/60 p-3.5">
@@ -431,7 +576,9 @@ export function ResourceDetailPanel({
               加载失败：{backlinksQuery.error.message}
             </p>
           ) : (backlinksQuery.data?.length ?? 0) === 0 ? (
-            <p className="text-[11px] text-fg-muted">暂无笔记或表格引用该文件。</p>
+            <p className="text-[11px] text-fg-muted">
+              {isWeb ? "暂无笔记或表格引用该网页。" : "暂无笔记或表格引用该文件。"}
+            </p>
           ) : (
             <ul className="space-y-1">
               {backlinksQuery.data?.map((note) => (

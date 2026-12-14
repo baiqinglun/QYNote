@@ -9,6 +9,7 @@ export type InlineNode =
   | { type: "italic"; children: InlineNode[] }
   | { type: "strike"; children: InlineNode[] }
   | { type: "highlight"; children: InlineNode[] }
+  | { type: "underline"; children: InlineNode[] }
   | { type: "math"; tex: string; display?: boolean }
   | { type: "noteLink"; label: string; noteId: string }
   | { type: "resourceLink"; label: string; resourceId: string }
@@ -134,6 +135,38 @@ export function parseInlineLink(label: string, href: string): InlineLink | null 
   const resourceId = RESOURCE_LINK_HREF_RE.exec(href)?.[1];
   if (resourceId) return { type: "resourceLink", label, resourceId: resourceId.toLowerCase() };
   return isSafeExternalHref(href) ? { type: "link", label, href } : null;
+}
+
+/** 行内 HTML 锚点（Zotero 复制文献/注释链接常见）：`<a href="...">label</a>`。 */
+const INLINE_ANCHOR_RE = /^<a\b[^>]*?\shref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a\s*>/i;
+const HTML_ANCHOR_RE = /<a\b[^>]*?\shref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a\s*>/gi;
+
+function decodeHtmlEntities(text: string): string {
+  return text
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;|&#x0*27;/gi, "'")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&");
+}
+
+function stripHtmlTags(text: string): string {
+  return text.replace(/<[^>]*>/g, "");
+}
+
+/** 把行内 HTML 锚点归一为 Markdown 链接，便于粘贴 Zotero 等应用复制的富文本。 */
+export function htmlAnchorsToMarkdown(text: string): string {
+  return text.replace(HTML_ANCHOR_RE, (whole, doubleQuoted?: string, singleQuoted?: string, inner?: string) => {
+    const href = decodeHtmlEntities((doubleQuoted ?? singleQuoted ?? "").trim());
+    const label = decodeHtmlEntities(stripHtmlTags(inner ?? ""))
+      .replace(/[[\]]/g, "")
+      .trim();
+    if (href === "" || !isSafeExternalHref(href)) {
+      return whole;
+    }
+    return `[${label === "" ? href : label}](${href})`;
+  });
 }
 
 function isSafeImageSrc(src: string): boolean {
@@ -279,6 +312,35 @@ export function parseInline(text: string): InlineNode[] {
         nodes.push({ type: "footnote", id: match[1] });
         index += match[0].length;
         continue;
+      }
+    }
+
+    // 2.4 行内下划线 <u>text</u> / <ins>text</ins>（Markdown 无原生下划线语法）
+    if (rest.startsWith("<") && !isEscapedAt(text, index)) {
+      const underline = /^<(u|ins)>([\s\S]*?)<\/\1\s*>/i.exec(rest);
+      if (underline?.[2]) {
+        flushPlain();
+        nodes.push({ type: "underline", children: parseInline(underline[2]) });
+        index += underline[0].length;
+        continue;
+      }
+    }
+
+    // 2.5 行内 HTML 锚点 <a href="...">label</a>（Zotero 复制链接的富文本形态）
+    if (rest.startsWith("<") && !isEscapedAt(text, index)) {
+      const anchor = INLINE_ANCHOR_RE.exec(rest);
+      if (anchor) {
+        const href = decodeHtmlEntities((anchor[1] ?? anchor[2] ?? "").trim());
+        const label = decodeHtmlEntities(stripHtmlTags(anchor[3] ?? "")).trim();
+        if (href !== "" && label !== "") {
+          const link = parseInlineLink(label, href);
+          if (link) {
+            flushPlain();
+            nodes.push(link);
+            index += anchor[0].length;
+            continue;
+          }
+        }
       }
     }
 
@@ -777,7 +839,8 @@ function inlinePlainText(nodes: InlineNode[]): string {
         case "bold":
         case "italic":
         case "strike":
-        case "highlight": {
+        case "highlight":
+        case "underline": {
           return inlinePlainText(node.children);
         }
         case "noteLink":

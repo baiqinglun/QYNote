@@ -33,22 +33,24 @@ import type { PdfCaptureResult } from "../lib/pdfjs";
 import type { ResourceCategory, ResourceItem } from "../lib/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
-  CodeIcon,
   FileIcon,
   FileTextIcon,
   FilmIcon,
   FolderIcon,
+  GlobeIcon,
   ImageIcon,
   LayoutGridIcon,
+  LinkIcon,
   ListIcon,
+  MusicIcon,
   PackageIcon,
   PanelLeftIcon,
   SearchIcon,
   SpinnerIcon,
-  TagIcon,
   UploadIcon,
   XIcon,
 } from "./Icons";
+import { AddWebResourceDialog } from "./AddWebResourceDialog";
 import { ResourceDetailPanel } from "./ResourceDetailPanel";
 import { ResourcePdfModal } from "./ResourcePdfModal";
 import { ContainerScrollProgressBar } from "./ContainerScrollProgressBar";
@@ -58,6 +60,11 @@ function isPdfResource(item: ResourceItem): boolean {
     item.extension.toLowerCase() === "pdf" ||
     item.mimeType.toLowerCase() === "application/pdf"
   );
+}
+
+/** 网页收藏条目：纯元数据（无盘上文件），打开即跳外部浏览器 */
+function isWebResource(item: ResourceItem): boolean {
+  return item.category === "web";
 }
 
 const NO_EXTENSION_FILTER = "__none__";
@@ -87,14 +94,17 @@ function getCategoryIcon(category: ResourceCategory, size = 18): JSX.Element {
     case "document": {
       return <FileTextIcon size={size} className="text-accent" />;
     }
-    case "code": {
-      return <CodeIcon size={size} className="text-long" />;
+    case "audio": {
+      return <MusicIcon size={size} className="text-long" />;
     }
-    case "media": {
+    case "video": {
       return <FilmIcon size={size} className="text-success" />;
     }
     case "archive": {
       return <PackageIcon size={size} className="text-warning" />;
+    }
+    case "web": {
+      return <GlobeIcon size={size} className="text-success" />;
     }
     case "other": {
       return <FileIcon size={size} className="text-fg-muted" />;
@@ -157,7 +167,6 @@ export function ResourceLibraryView({
 
   const [categoryFilter, setCategoryFilter] = useState<ResourceCategoryFilter>("all");
   const [extensionFilter, setExtensionFilter] = useState<string>("all");
-  const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [onlyUnreferenced, setOnlyUnreferenced] = useState(false);
   const [batchIds, setBatchIds] = useState<Set<string>>(() => new Set());
@@ -170,6 +179,7 @@ export function ResourceLibraryView({
   const [contextResource, setContextResource] = useState<{ item: ResourceItem; x: number; y: number } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [importingCount, setImportingCount] = useState(0);
+  const [showAddWebDialog, setShowAddWebDialog] = useState(false);
   const [uploadFeedback, setUploadFeedback] = useState<{
     level: "ok" | "error";
     text: string;
@@ -204,18 +214,6 @@ export function ResourceLibraryView({
     [allResources],
   );
 
-  const availableTags = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const item of allResources) {
-      for (const tag of item.tags) {
-        counts.set(tag, (counts.get(tag) ?? 0) + 1);
-      }
-    }
-    return Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-Hans-CN"))
-      .map(([tag, count]) => ({ tag, count }));
-  }, [allResources]);
-
   const totalSize = useMemo(
     () => allResources.reduce((sum, item) => sum + item.sizeBytes, 0),
     [allResources],
@@ -225,10 +223,11 @@ export function ResourceLibraryView({
     const counts: Record<ResourceCategory, number> = {
       document: 0,
       image: 0,
-      code: 0,
-      media: 0,
+      audio: 0,
+      video: 0,
       archive: 0,
       other: 0,
+      web: 0,
     };
     for (const item of allResources) {
       counts[item.category] += 1;
@@ -240,6 +239,10 @@ export function ResourceLibraryView({
     const counts = new Map<string, number>();
     for (const item of allResources) {
       if (categoryFilter !== "all" && item.category !== categoryFilter) {
+        continue;
+      }
+      // 网页资源无真实文件后缀（extension 为合成值 web），不参与后缀筛选
+      if (item.category === "web") {
         continue;
       }
       const key = getExtensionFilterKey(item.extension);
@@ -284,16 +287,14 @@ export function ResourceLibraryView({
       ) {
         return false;
       }
-      if (selectedTag !== null && !item.tags.includes(selectedTag)) {
-        return false;
-      }
       if (keyword !== "") {
         const hitName = item.name.toLowerCase().includes(keyword);
         const hitExt =
           extKeyword !== "" && item.extension.toLowerCase().includes(extKeyword);
         const hitDesc = item.description.toLowerCase().includes(keyword);
         const hitTag = item.tags.some((tag) => tag.toLowerCase().includes(keyword));
-        if (!hitName && !hitExt && !hitDesc && !hitTag) {
+        const hitUrl = item.url !== "" && item.url.toLowerCase().includes(keyword);
+        if (!hitName && !hitExt && !hitDesc && !hitTag && !hitUrl) {
           return false;
         }
       }
@@ -316,7 +317,7 @@ export function ResourceLibraryView({
       }
     }
     return sorted;
-  }, [allResources, categoryFilter, extensionFilter, selectedTag, searchQuery, sortOrder, onlyUnreferenced, referenceQuery.data]);
+  }, [allResources, categoryFilter, extensionFilter, searchQuery, sortOrder, onlyUnreferenced, referenceQuery.data]);
 
   const toggleBatchId = (id: string) => setBatchIds((prev) => {
     const next = new Set(prev);
@@ -537,6 +538,27 @@ export function ResourceLibraryView({
     });
   };
 
+  /** 打开网页收藏：走 open_external_link 协议白名单，由系统浏览器打开 */
+  const handleOpenWebUrl = useCallback(async (url: string) => {
+    try {
+      await api.openExternalLink(url);
+    } catch (err) {
+      setUploadFeedback({
+        level: "error",
+        text: err instanceof Error ? err.message : "打开网页失败",
+      });
+    }
+  }, []);
+
+  /** 网页卡片主点击：选中（打开详情）并打开网页，与文件型「点击=打开」语义对齐 */
+  const handleWebCardActivate = useCallback(
+    (item: ResourceItem) => {
+      setSelectedId(item.id);
+      void handleOpenWebUrl(item.url);
+    },
+    [handleOpenWebUrl, setSelectedId],
+  );
+
   return (
     <div
       className="resource-library relative flex min-h-0 flex-1 flex-col bg-canvas"
@@ -614,6 +636,15 @@ export function ResourceLibraryView({
             title="链接本机文件，不复制或同步文件；删除资料不会删除原文件"
             className="rounded-md border border-border bg-elevated px-2 py-1 text-xs text-fg hover:bg-hover disabled:opacity-50"
           >链接本地文件</button>
+          <button
+            type="button"
+            onClick={() => setShowAddWebDialog(true)}
+            title="收藏一个网址，可在笔记中引用"
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-elevated px-2 py-1 text-xs text-fg hover:bg-hover"
+          >
+            <GlobeIcon size={13} />
+            <span>添加网页</span>
+          </button>
           <button
             type="button"
             onClick={() => void handlePickFiles()}
@@ -750,40 +781,6 @@ export function ResourceLibraryView({
       </div>
       {referenceQuery.error && <p role="alert" className="px-6 py-1 text-xs text-danger">引用信息读取失败，无法筛选未引用文件。</p>}
 
-      {/* 标签筛选条 */}
-      {availableTags.length > 0 ? (
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border-subtle bg-list/40 px-6 py-2">
-          <TagIcon size={12} className="mr-0.5 text-fg-muted" />
-          <button
-            type="button"
-            onClick={() => setSelectedTag(null)}
-            className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
-              selectedTag === null
-                ? "border-accent bg-accent-soft text-accent"
-                : "border-border bg-elevated text-fg-secondary hover:text-fg"
-            }`}
-          >
-            全部标签
-          </button>
-          {availableTags.map(({ tag, count }) => {
-            const active = selectedTag === tag;
-            const pill = getTagPillProps(tag, { active, interactive: true });
-            return (
-              <button
-                key={tag}
-                type="button"
-                onClick={() => setSelectedTag(active ? null : tag)}
-                style={pill.style}
-                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${pill.className}`}
-              >
-                <span>#{tag}</span>
-                <span className="tabular-nums opacity-65">{count}</span>
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
-
       {/* 主体：文件区 + 右侧详情面板 */}
       <div className="flex min-h-0 flex-1">
         <div className="resource-library-list flex min-h-0 min-w-0 flex-1 flex-col">
@@ -845,7 +842,6 @@ export function ResourceLibraryView({
                   onClick={() => {
                     setCategoryFilter("all");
                     setExtensionFilter("all");
-                    setSelectedTag(null);
                     setSearchQuery("");
                     setOnlyUnreferenced(false);
                   }}
@@ -860,12 +856,13 @@ export function ResourceLibraryView({
               {filteredResources.map((item) => {
                 const isSelected = item.id === selectedId;
                 const isPdf = isPdfResource(item);
+                const isWeb = isWebResource(item);
                 return (
                   <div
                     key={item.id}
                     role="button"
                     tabIndex={0}
-                    onClick={() => setSelectedId(item.id)}
+                    onClick={() => (isWeb ? handleWebCardActivate(item) : setSelectedId(item.id))}
                     onContextMenu={(event) => { event.preventDefault(); setContextResource({ item, x: event.clientX, y: event.clientY }); }}
                     onDoubleClick={() => {
                       if (isPdf) {
@@ -876,7 +873,8 @@ export function ResourceLibraryView({
                     onKeyDown={(event) => {
                       if (event.key === "Enter" || event.key === " ") {
                         event.preventDefault();
-                        setSelectedId(item.id);
+                        if (isWeb) handleWebCardActivate(item);
+                        else setSelectedId(item.id);
                       }
                     }}
                     aria-current={isSelected ? "true" : undefined}
@@ -894,7 +892,7 @@ export function ResourceLibraryView({
                           {getCategoryIcon(item.category, 18)}
                         </div>
                         <div className="flex items-center gap-1">
-                          {isPdf ? (
+                          {!isWeb && isPdf ? (
                             <button
                               type="button"
                               onClick={(event) => {
@@ -907,7 +905,7 @@ export function ResourceLibraryView({
                               阅读
                             </button>
                           ) : null}
-                          {item.extension !== "" ? (
+                          {!isWeb && item.extension !== "" ? (
                             <button
                               type="button"
                               onClick={(event) => {
@@ -934,6 +932,21 @@ export function ResourceLibraryView({
                       <div className="mt-3 line-clamp-2 text-xs font-semibold leading-snug text-fg group-hover:text-accent">
                         {item.name}
                       </div>
+                      {isWeb && item.url !== "" ? (
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void handleOpenWebUrl(item.url);
+                          }}
+                          title={item.url}
+                          aria-label={`打开网页：${item.name}`}
+                          className="mt-1 flex w-full items-center gap-1 truncate text-left text-[11px] text-accent/90 hover:text-accent hover:underline"
+                        >
+                          <LinkIcon size={11} className="shrink-0" />
+                          <span className="truncate">{item.url}</span>
+                        </button>
+                      ) : null}
                       {item.description !== "" ? (
                         <p className="mt-1 line-clamp-2 text-[11px] text-fg-muted">
                           {item.description}
@@ -942,24 +955,15 @@ export function ResourceLibraryView({
                       {item.tags.length > 0 ? (
                         <div className="mt-2 flex flex-wrap items-center gap-1">
                           {item.tags.slice(0, 3).map((tag) => {
-                            const active = selectedTag === tag;
-                            const pill = getTagPillProps(tag, {
-                              active,
-                              interactive: true,
-                            });
+                            const pill = getTagPillProps(tag, { active: false });
                             return (
-                              <button
+                              <span
                                 key={tag}
-                                type="button"
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  setSelectedTag(active ? null : tag);
-                                }}
                                 style={pill.style}
-                                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${pill.className}`}
+                                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${pill.className}`}
                               >
                                 #{tag}
-                              </button>
+                              </span>
                             );
                           })}
                           {item.tags.length > 3 ? (
@@ -971,7 +975,7 @@ export function ResourceLibraryView({
                       ) : null}
                     </div>
                     <div className="mt-3 flex items-center justify-between border-t border-border-subtle pt-2 text-[11px] text-fg-muted">
-                      <span className="tabular-nums">{formatFileSize(item.sizeBytes)} · {referenceQuery.data ? `引用笔记 ${referenceQuery.data[item.id] ?? 0}` : "引用数加载中"}</span>
+                      <span className="tabular-nums">{isWeb ? "网页" : formatFileSize(item.sizeBytes)} · {referenceQuery.data ? `引用笔记 ${referenceQuery.data[item.id] ?? 0}` : "引用数加载中"}</span>
                       <span>{formatRelativeTime(item.updatedAt)}</span>
                     </div>
                   </div>
@@ -984,12 +988,13 @@ export function ResourceLibraryView({
                 {filteredResources.map((item) => {
                   const isSelected = item.id === selectedId;
                   const isPdf = isPdfResource(item);
+                  const isWeb = isWebResource(item);
                   return (
                     <li key={item.id}>
                       <div
                         role="button"
                         tabIndex={0}
-                        onClick={() => setSelectedId(item.id)}
+                        onClick={() => (isWeb ? handleWebCardActivate(item) : setSelectedId(item.id))}
                         onContextMenu={(event) => { event.preventDefault(); setContextResource({ item, x: event.clientX, y: event.clientY }); }}
                         onDoubleClick={() => {
                           if (isPdf) {
@@ -1000,7 +1005,8 @@ export function ResourceLibraryView({
                         onKeyDown={(event) => {
                           if (event.key === "Enter" || event.key === " ") {
                             event.preventDefault();
-                            setSelectedId(item.id);
+                            if (isWeb) handleWebCardActivate(item);
+                            else setSelectedId(item.id);
                           }
                         }}
                         aria-current={isSelected ? "true" : undefined}
@@ -1021,24 +1027,15 @@ export function ResourceLibraryView({
                                 {item.name}
                               </span>
                               {item.tags.slice(0, 3).map((tag) => {
-                                const active = selectedTag === tag;
-                                const pill = getTagPillProps(tag, {
-                                  active,
-                                  interactive: true,
-                                });
+                                const pill = getTagPillProps(tag, { active: false });
                                 return (
-                                  <button
+                                  <span
                                     key={tag}
-                                    type="button"
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      setSelectedTag(active ? null : tag);
-                                    }}
                                     style={pill.style}
-                                    className={`inline-flex shrink-0 items-center rounded-full border px-1.5 py-0 text-[10px] font-medium transition-colors ${pill.className}`}
+                                    className={`inline-flex shrink-0 items-center rounded-full border px-1.5 py-0 text-[10px] font-medium ${pill.className}`}
                                   >
                                     #{tag}
-                                  </button>
+                                  </span>
                                 );
                               })}
                               {item.tags.length > 3 ? (
@@ -1047,17 +1044,23 @@ export function ResourceLibraryView({
                                 </span>
                               ) : null}
                             </div>
-                            <div className="truncate text-[11px] text-fg-muted">
-                              {item.description !== ""
-                                ? item.description
-                                : RESOURCE_CATEGORY_LABELS[item.category]}
-                            </div>
+                            {isWeb && item.url !== "" ? (
+                              <div className="truncate text-[11px] text-accent/90" title={item.url}>
+                                {item.url}
+                              </div>
+                            ) : (
+                              <div className="truncate text-[11px] text-fg-muted">
+                                {item.description !== ""
+                                  ? item.description
+                                  : RESOURCE_CATEGORY_LABELS[item.category]}
+                              </div>
+                            )}
                           </div>
                         </div>
 
                         <div className="flex shrink-0 items-center gap-3 text-[11px] tabular-nums text-fg-muted">
                           <span>{referenceQuery.data ? `引用笔记 ${referenceQuery.data[item.id] ?? 0}` : "引用数加载中"}</span>
-                          {item.extension !== "" ? (
+                          {!isWeb && item.extension !== "" ? (
                             <button
                               type="button"
                               onClick={(event) => {
@@ -1079,7 +1082,7 @@ export function ResourceLibraryView({
                               {item.extension}
                             </button>
                           ) : null}
-                          {isPdf ? (
+                          {!isWeb && isPdf ? (
                             <button
                               type="button"
                               onClick={(event) => {
@@ -1092,7 +1095,7 @@ export function ResourceLibraryView({
                               阅读 PDF
                             </button>
                           ) : null}
-                          <span>{formatFileSize(item.sizeBytes)}</span>
+                          {!isWeb && <span>{formatFileSize(item.sizeBytes)}</span>}
                           <span className="w-20 text-right">
                             {formatRelativeTime(item.updatedAt)}
                           </span>
@@ -1143,6 +1146,12 @@ export function ResourceLibraryView({
         onClose={() => setPdfModalResource(null)}
         existingNames={existingResourceNames}
         onCaptureSaved={onCaptureSaved}
+      />
+
+      <AddWebResourceDialog
+        isOpen={showAddWebDialog}
+        onClose={() => setShowAddWebDialog(false)}
+        onSaved={(created) => setSelectedId(created.id)}
       />
 
       <ConfirmDialog

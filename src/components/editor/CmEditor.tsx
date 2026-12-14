@@ -20,8 +20,11 @@ import { api } from "../../lib/api";
 import { languages } from "@codemirror/language-data";
 import { cmEditorTheme } from "./cmTheme";
 import { cmLinkKeymap } from "./cmLinkKeymap";
+import { toggleInlineFormat, type InlineFormat } from "./cmFormatToggle";
+import { shortcutFromEvent, type ShortcutBinding } from "../../lib/shortcutsCore";
 import { cmListKeymap } from "./cmListCommands";
 import { cmLivePreview, mdHighlightExtension } from "./cmDecorations";
+import { htmlAnchorsToMarkdown } from "../../lib/markdown";
 import { cmTableAtomicRanges, cmTablePreview } from "./cmTablePreview";
 import { cmRichPreview, richNavigation } from "./cmRichPreview";
 import type { NoteSummary, ResourceItem } from "../../lib/types";
@@ -72,6 +75,11 @@ export interface CmEditorProps {
    * 放行 CM6 默认行为。
    */
   onPasteImage?(file: File): boolean;
+  /**
+   * 行内格式快捷键（设置页可改）：每次按键实时按当前配置匹配，
+   * 对应 format-bold / format-italic / format-underline / format-highlight / format-code。
+   */
+  formatShortcuts?: readonly ShortcutBinding[];
   /**
    * Wiki 触发：本次更新刚补全 `[[` / `【【`（edge 触发——插入文本以第二个
    * 括号收尾且其前两字符恰成对）时回调。anchor = 触发对的起始 doc 位置
@@ -166,6 +174,15 @@ function findDroppedImageFile(data: DataTransfer | null): File | null {
 function hasImageFile(data: DataTransfer | null): boolean {
   return findDroppedImageFile(data) !== null;
 }
+
+/** 设置页 action id → 行内格式实现（快捷键可配置后解耦存储与实际命令）。 */
+const FORMAT_ACTION_FORMATS: Record<string, InlineFormat> = {
+  "format-bold": "bold",
+  "format-italic": "italic",
+  "format-underline": "underline",
+  "format-highlight": "highlight",
+  "format-code": "code",
+};
 
 /**
  * 组装命令句柄：方法内部经 ref 取当前 view，句柄对象跨挂载安全
@@ -317,21 +334,47 @@ export function CmEditor(props: CmEditorProps): JSX.Element {
       },
     });
 
-    const pasteHandler = EditorView.domEventHandlers({
-      paste: (event) => {
-        const { onPasteImage } = propsRef.current;
-        if (!onPasteImage) {
+    // 行内格式快捷键：从设置页配置实时匹配（每次按键读最新 props，无需重挂编辑器）
+    const formatShortcutHandler = EditorView.domEventHandlers({
+      keydown: (event, view) => {
+        if (event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) {
           return false;
         }
-        const file = findClipboardImageFile(event.clipboardData);
-        if (!file) {
-          return false; // 非图片粘贴交还 CM6 默认文本处理
+        const combo = shortcutFromEvent(event);
+        if (combo === null) {
+          return false;
         }
-        if (!onPasteImage(file)) {
-          return false; // 业务放行 → 默认粘贴
+        const binding = propsRef.current.formatShortcuts?.find((item) => item.combo === combo);
+        const format = binding ? FORMAT_ACTION_FORMATS[binding.action] : undefined;
+        if (format === undefined) {
+          return false;
         }
         event.preventDefault();
-        return true; // 图片已被业务管线处理
+        toggleInlineFormat(view, format);
+        return true;
+      },
+    });
+
+    const pasteHandler = EditorView.domEventHandlers({
+      paste: (event, view) => {
+        const { onPasteImage } = propsRef.current;
+        const file = onPasteImage ? findClipboardImageFile(event.clipboardData) : null;
+        if (file && onPasteImage) {
+          if (!onPasteImage(file)) {
+            return false; // 业务放行 → 默认粘贴
+          }
+          event.preventDefault();
+          return true; // 图片已被业务管线处理
+        }
+        // Zotero 等应用复制的是富文本锚点，粘贴时归一为 Markdown 链接，避免源码里出现 HTML。
+        const text = event.clipboardData?.getData("text/plain") ?? "";
+        const markdown = htmlAnchorsToMarkdown(text);
+        if (markdown !== text) {
+          event.preventDefault();
+          view.dispatch(view.state.replaceSelection(markdown));
+          return true;
+        }
+        return false;
       },
     });
 
@@ -409,6 +452,7 @@ export function CmEditor(props: CmEditorProps): JSX.Element {
         cmRichPreview,
         updateListener,
         linkHandler,
+        formatShortcutHandler,
         pasteHandler,
         dropHandler,
         ...(initial.extensions ?? []),

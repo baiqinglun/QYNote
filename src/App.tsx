@@ -58,6 +58,7 @@ import type {
 import type { ImportKindMode } from "./lib/importParser";
 import type { PdfCaptureResult } from "./lib/pdfjs";
 import { createDefaultTableDocument, serializeTableDocument } from "./lib/tableDoc";
+import { drawioTitleFromFileName, isWellFormedXml } from "./lib/drawioEmbed";
 import type {
   DrawioListItem,
   FlowchartListItem,
@@ -96,6 +97,7 @@ type PendingAction =
   | { type: "openCanvas"; id: string }
   | { type: "openFlowchart"; fileName: string }
   | { type: "openSketch"; fileName: string }
+  | { type: "openDrawio"; fileName: string }
   | { type: "openResource"; id: string }
   | { type: "activateTab"; key: string }
   | { type: "closeTabs"; keys: string[] };
@@ -120,8 +122,8 @@ function App(): JSX.Element {
   const flowchartsStore = useFlowchartsList();
   const sketchesStore = useSketchesList();
   const drawiosStore = useDrawios();
-  /** 统一网格打开指定 drawio 图的一次性焦点（DrawIOView 消费后回调清空） */
-  const [drawioFocusFile, setDrawioFocusFile] = useState<string | null>(null);
+  /** 当前打开的 drawio 图表（文档标签状态；列表态 = 统一网格 DrawIO 页签，与手绘同款） */
+  const [openedDrawioFile, setOpenedDrawioFile] = useState<string | null>(null);
   const templatesQuery = useTemplates();
   const tagsQuery = useTagsWithCount();
   const pipelinesQuery = usePipelines();
@@ -491,6 +493,7 @@ function App(): JSX.Element {
     setOpenedCanvasId(null);
     setOpenedFlowchartFile(null);
     setOpenedSketchFile(null);
+    setOpenedDrawioFile(null);
   }, [workspaceSection]);
 
   const showDocument = useCallback((tab: DocumentTab) => {
@@ -499,6 +502,7 @@ function App(): JSX.Element {
     setOpenedCanvasId(tab.kind === "canvas" ? tab.id : null);
     setOpenedFlowchartFile(tab.kind === "flowchart" ? tab.id : null);
     setOpenedSketchFile(tab.kind === "sketch" ? tab.id : null);
+    setOpenedDrawioFile(tab.kind === "drawio" ? tab.id : null);
     setActiveSection(
       tab.kind === "note"
         ? "notes"
@@ -506,7 +510,9 @@ function App(): JSX.Element {
           ? "canvas"
           : tab.kind === "sketch"
             ? "sketches"
-            : "flowcharts",
+            : tab.kind === "drawio"
+              ? "drawio"
+              : "flowcharts",
     );
     if (tab.kind === "canvas") canvasesStore.selectCanvas(tab.id);
   }, [canvasesStore.selectCanvas]);
@@ -572,6 +578,7 @@ function App(): JSX.Element {
           setOpenedCanvasId(null);
           setOpenedFlowchartFile(null);
           setOpenedSketchFile(null);
+          setOpenedDrawioFile(null);
           setActiveSection("notes");
           setWorkspaceSection("notes");
           setActiveTabKey(WORKSPACE_TAB);
@@ -586,6 +593,7 @@ function App(): JSX.Element {
           setOpenedCanvasId(null);
           setOpenedFlowchartFile(null);
           setOpenedSketchFile(null);
+          setOpenedDrawioFile(null);
           setActiveSection(action.section);
           setWorkspaceSection(action.section);
           setActiveTabKey(WORKSPACE_TAB);
@@ -604,6 +612,10 @@ function App(): JSX.Element {
           openDocument({ kind: "sketch", id: action.fileName });
           break;
         }
+        case "openDrawio": {
+          openDocument({ kind: "drawio", id: action.fileName });
+          break;
+        }
         case "openResource": {
           // 网页资源：经系统浏览器打开网址，不切换到资料库
           // （笔记引用面板 / NoteProperties / AiAttachments 的跳转统一走此分支）
@@ -617,6 +629,7 @@ function App(): JSX.Element {
           setOpenedCanvasId(null);
           setOpenedFlowchartFile(null);
           setOpenedSketchFile(null);
+          setOpenedDrawioFile(null);
           setActiveSection("resources");
           setWorkspaceSection("resources");
           setActiveTabKey(WORKSPACE_TAB);
@@ -632,6 +645,7 @@ function App(): JSX.Element {
           setOpenedCanvasId(null);
           setOpenedFlowchartFile(null);
           setOpenedSketchFile(null);
+          setOpenedDrawioFile(null);
           setKindFilter(action.filter);
           if (action.filter === "all") {
             setStatusFilter("all");
@@ -656,6 +670,7 @@ function App(): JSX.Element {
           setOpenedCanvasId(null);
           setOpenedFlowchartFile(null);
           setOpenedSketchFile(null);
+          setOpenedDrawioFile(null);
           setActiveFilterId(action.id);
           setKindFilter("all");
           setStatusFilter("all");
@@ -761,6 +776,13 @@ function App(): JSX.Element {
         return;
       }
       if (
+        action.type === "openDrawio" &&
+        activeSection === "drawio" &&
+        openedDrawioFile === action.fileName
+      ) {
+        return;
+      }
+      if (
         action.type === "openResource" &&
         activeSection === "resources" &&
         selectedResourceId === action.id
@@ -779,6 +801,7 @@ function App(): JSX.Element {
       openedCanvasId,
       openedFlowchartFile,
       openedSketchFile,
+      openedDrawioFile,
       selectedResourceId,
       activeTabKey,
       executeAction,
@@ -987,8 +1010,7 @@ function App(): JSX.Element {
 
   const handleSelectDrawio = useCallback(
     (fileName: string) => {
-      requestAction({ type: "switchSection", section: "drawio" });
-      setDrawioFocusFile(fileName);
+      requestAction({ type: "openDrawio", fileName });
     },
     [requestAction],
   );
@@ -998,21 +1020,56 @@ function App(): JSX.Element {
     void drawiosStore
       .createDoc(title, "")
       .then((fileName) => {
-        requestAction({ type: "switchSection", section: "drawio" });
-        setDrawioFocusFile(fileName);
+        requestAction({ type: "openDrawio", fileName });
       })
       .catch(() => {
         // 新建失败静默：列表不变，用户可重试
       });
   }, [drawiosStore, requestAction]);
 
-  const handleRenameDrawio = useCallback(
-    (fileName: string, newTitle: string) => {
-      void drawiosStore.renameDoc(fileName, newTitle).catch(() => {
-        // 改名失败静默：列表保持原名
+  /** 导入 .drawio：前端 XML 良构预校验 → 新建 → 打开编辑器（原 DrawIOView 列表态入口上移） */
+  const handleImportDrawio = useCallback(
+    (file: File) => {
+      void (async () => {
+        const text = await file.text();
+        // 良构预校验（与后端保存侧同语义）：失败明确报错，不落盘
+        if (!isWellFormedXml(text)) {
+          showNotice(`导入失败：「${file.name}」不是有效的 drawio XML 文件`);
+          return;
+        }
+        const title = drawioTitleFromFileName(file.name);
+        const fileName = await drawiosStore.createDoc(title !== "" ? title : "导入图表", text);
+        requestAction({ type: "openDrawio", fileName });
+      })().catch(() => {
+        showNotice(`导入失败：「${file.name}」读取或保存出错`);
       });
     },
-    [drawiosStore],
+    [drawiosStore, requestAction, showNotice],
+  );
+
+  /** drawio 改名后同步文档标签与焦点（fileName 即标签 id，镜像 renameSketchTab） */
+  const renameDrawioTab = useCallback((oldFile: string, nextFile: string) => {
+    if (oldFile === nextFile) return;
+    setDocumentTabs((current) => {
+      const updated = current.map((tab) => tab.kind === "drawio" && tab.id === oldFile ? { ...tab, id: nextFile } : tab);
+      return updated.filter((tab, index) => updated.findIndex((other) => documentTabKey(other) === documentTabKey(tab)) === index);
+    });
+    setActiveTabKey((current) => current === documentTabKey({ kind: "drawio", id: oldFile }) ? documentTabKey({ kind: "drawio", id: nextFile }) : current);
+    setOpenedDrawioFile((current) => current === oldFile ? nextFile : current);
+  }, []);
+
+  const handleRenameDrawio = useCallback(
+    (fileName: string, newTitle: string) => {
+      void drawiosStore
+        .renameDoc(fileName, newTitle)
+        .then((nextFile) => {
+          renameDrawioTab(fileName, nextFile);
+        })
+        .catch(() => {
+          // 改名失败静默：列表保持原名
+        });
+    },
+    [drawiosStore, renameDrawioTab],
   );
 
   const handleUpdateDrawioMeta = useCallback(
@@ -1024,8 +1081,19 @@ function App(): JSX.Element {
 
   const handleDeleteDrawio = useCallback(
     (doc: DrawioListItem) => {
-      void drawiosStore.deleteDoc(doc.fileName).catch(() => {});
-      setDrawioFocusFile((current) => (current === doc.fileName ? null : current));
+      void drawiosStore
+        .deleteDoc(doc.fileName)
+        .then((deleted) => {
+          if (!deleted) return;
+          // 清理已开的 drawio 标签与焦点（网格卡片删除；编辑器打开中不会走到这里）
+          setDocumentTabs((current) =>
+            current.filter((tab) => !(tab.kind === "drawio" && tab.id === doc.fileName)),
+          );
+          const key = documentTabKey({ kind: "drawio", id: doc.fileName });
+          setActiveTabKey((current) => (current === key ? WORKSPACE_TAB : current));
+          setOpenedDrawioFile((current) => (current === doc.fileName ? null : current));
+        })
+        .catch(() => {});
     },
     [drawiosStore],
   );
@@ -1159,6 +1227,7 @@ function App(): JSX.Element {
       canvasesCount={canvasesStore.canvases.length}
       flowchartsCount={flowchartsStore.docs.length}
       sketchesCount={sketchesStore.docs.length}
+      drawiosCount={drawiosStore.docs.length}
       showCalendar={!compactLayout}
       onDiaryDateSelect={(date) => fromNavigation(() => {
         setDiaryFocusDate(date);
@@ -1182,6 +1251,7 @@ function App(): JSX.Element {
       onCreateNote={(kind) => requestFromNavigation({ type: "create", kind })}
       onCreateFlowchart={() => fromNavigation(handleCreateFlowchart)}
       onCreateSketch={() => fromNavigation(handleCreateSketch)}
+      onCreateDrawio={() => fromNavigation(handleCreateDrawio)}
       onOpenTemplates={() => fromNavigation(() => setTemplatePicker({ open: true, initialKind: "all" }))}
       onOpenImport={(mode) =>
         fromNavigation(() => setImportDialog({ open: true, initialMode: mode }))
@@ -1265,7 +1335,9 @@ function App(): JSX.Element {
                 ? (canvasesStore.canvases.find((item) => item.id === tab.id)?.name || "画布")
                 : tab.kind === "sketch"
                   ? (sketchesStore.docs.find((item) => item.fileName === tab.id)?.title || tab.id)
-                  : (flowchartsStore.docs.find((item) => item.fileName === tab.id)?.title || tab.id)}
+                  : tab.kind === "drawio"
+                    ? drawioTitleFromFileName(tab.id)
+                    : (flowchartsStore.docs.find((item) => item.fileName === tab.id)?.title || tab.id)}
             noteKindFor={(id) => notesById.get(id)?.kind}
             onActivate={(key) => requestAction({ type: "activateTab", key })}
             onClose={(keys) => requestAction({ type: "closeTabs", keys })}
@@ -1392,16 +1464,20 @@ function App(): JSX.Element {
                 onToggleFocusMode={toggleNavigation}
                 onOpenNote={(id) => requestAction({ type: "select", id })}
               />
-            ) : activeSection === "drawio" ? (
-              /* DrawIO 视图：列表/编辑/资源缺失引导状态机在视图内部（编辑态保存
-                 走 800ms 防抖 + 卸载 flush + 退出保存注册表，静默无弹窗）；
-                 导入失败 / 改名失败走 App notice 通道 */
+            ) : activeSection === "drawio" && openedDrawioFile !== null ? (
+              /* DrawIO 编辑视图：仅编辑态，列表态 = 统一网格 DrawIO 页签（与手绘同款）。
+                 保存走 800ms 防抖 + 卸载 flush，静默无弹窗；文件缺失回网格并提示 */
               <DrawIOView
+                fileName={openedDrawioFile}
                 isFocusMode={isFocusMode}
                 onToggleFocusMode={toggleNavigation}
                 onNotice={showNotice}
-                focusFile={drawioFocusFile}
-                onFocusFileConsumed={() => setDrawioFocusFile(null)}
+                onBackToList={() => {
+                  if (activeFilterId === null && kindFilter !== "all" && kindFilter !== "drawio") {
+                    setKindFilter("drawio");
+                  }
+                  requestAction({ type: "back" });
+                }}
               />
             ) : selectedId === null ? (
               <NoteGridView
@@ -1485,6 +1561,7 @@ function App(): JSX.Element {
                 drawiosLoading={drawiosStore.isListLoading}
                 onOpenDrawio={handleSelectDrawio}
                 onCreateDrawio={handleCreateDrawio}
+                onImportDrawio={handleImportDrawio}
                 onRenameDrawio={handleRenameDrawio}
                 onUpdateDrawioMeta={handleUpdateDrawioMeta}
                 onDeleteDrawio={handleDeleteDrawio}

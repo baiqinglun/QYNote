@@ -195,6 +195,11 @@ export const cmLivePreviewTheme: Extension = EditorView.theme({
     backgroundColor: "hsl(var(--color-highlight) / 0.85)",
     borderRadius: "3px",
   },
+  // 行内 HTML 下划线 `<u>`/`<ins>` 内容（与预览侧 <u> 对齐）
+  ".cm-md-underline": {
+    textDecoration: "underline",
+    textUnderlineOffset: "2px",
+  },
   // R6 图片 widget：块级容器约束最大宽度
   ".cm-md-image": {
     display: "inline-block",

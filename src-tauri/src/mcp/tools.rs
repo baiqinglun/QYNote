@@ -67,7 +67,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "keyword": { "type": "string", "description": "关键词（匹配名称或备注，可选）" },
-                    "category": { "type": "string", "enum": ["document", "image", "code", "media", "archive", "other"], "description": "资料分类过滤（可选）" },
+                    "category": { "type": "string", "enum": ["document", "image", "audio", "video", "archive", "other", "web"], "description": "资料分类过滤（可选）" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "返回条数上限，默认 20、最大 50" }
                 },
                 "required": []
@@ -75,7 +75,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "read_resource_text",
-            "description": "读取资料库文件的文本内容：PDF 返回抽取文本（上限 100KB），txt/md/code 等文本类直读；图片/音视频/压缩包等返回不支持文本抽取的说明。",
+            "description": "读取资料库文件的文本内容：PDF 返回抽取文本（上限 100KB），txt/md/code 等文本类直读；网页资源返回标题、网址与备注；图片/音视频/压缩包等返回不支持文本抽取的说明。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -273,7 +273,9 @@ fn tool_list_resources(args: &Value, deps: &McpDeps) -> Result<Value, String> {
     let limit = arg_limit(args, 20, 50);
     let category = match arg_text(args, "category") {
         Some(raw) => Some(ResourceCategory::from_str(&raw).map_err(|_| {
-            format!("参数 category 非法: {raw}（合法值: document/image/code/media/archive/other）")
+            format!(
+                "参数 category 非法: {raw}（合法值: document/image/audio/video/archive/other/web）"
+            )
         })?),
         None => None,
     };
@@ -308,6 +310,28 @@ fn tool_list_resources(args: &Value, deps: &McpDeps) -> Result<Value, String> {
 fn tool_read_resource_text(args: &Value, deps: &McpDeps) -> Result<Value, String> {
     let resource_id = arg_text(args, "resource_id")
         .ok_or_else(|| "缺少参数 resource_id（资料 id）".to_string())?;
+
+    // 网页资源（category='web'）没有盘上文件：直接返回标题 + URL + 备注 文本
+    let item = resources_service::read_resource_item(deps.conn, &resource_id)
+        .map_err(|err| err.to_string())?;
+    if item.category == ResourceCategory::Web {
+        let mut text = format!("# {}\n{}", item.name, item.url);
+        if !item.description.is_empty() {
+            text.push_str(&format!("\n\n{}", item.description));
+        }
+        return Ok(text_payload(
+            json!({
+                "id": item.id,
+                "name": item.name,
+                "category": item.category.as_str(),
+                "url": item.url,
+            }),
+            &text,
+            MAX_RESOURCE_TEXT_BYTES,
+            "100KB",
+        ));
+    }
+
     let (item, path) =
         resources_service::read_resource_with_path(deps.conn, deps.resources_dir, &resource_id)
             .map_err(|err| err.to_string())?;
@@ -359,9 +383,9 @@ fn tool_read_resource_text(args: &Value, deps: &McpDeps) -> Result<Value, String
     }))
 }
 
-/// 文本类资源判定：Code 分类，或常见纯文本文档后缀（txt/md/markdown）。
+/// 文本类资源判定：常见纯文本文档后缀（txt/md/markdown）；web 行视为可读。
 fn is_text_resource(item: &ResourceItem) -> bool {
-    if item.category == ResourceCategory::Code {
+    if item.category == ResourceCategory::Web {
         return true;
     }
     matches!(
@@ -388,7 +412,7 @@ fn tool_list_tags(deps: &McpDeps) -> Result<Value, String> {
 mod tests {
     use super::*;
     use crate::notes::model::{CreateNoteInput, NoteKind};
-    use crate::resources::model::AddResourceInput;
+    use crate::resources::model::{AddResourceInput, AddWebResourceInput};
     use crate::storage::db;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex, MutexGuard};
@@ -578,7 +602,7 @@ mod tests {
             Some("image/png"),
             &[0x89, b'P', b'N', b'G'],
         );
-        add_resource(&env, "main.rs", Some("text/rust"), b"fn main() {}");
+        add_resource(&env, "song.mp3", Some("audio/mpeg"), b"id3");
 
         env.with_deps(|deps| {
             // 全量（默认 limit 20）
@@ -595,15 +619,15 @@ mod tests {
             assert_eq!(results[0]["tags"][0], "文献");
             assert!(results[0]["sizeBytes"].as_i64().is_some());
 
-            // 分类过滤（code）
-            let result = call_tool("list_resources", &json!({ "category": "code" }), deps).unwrap();
+            // 分类过滤（audio）
+            let result = call_tool("list_resources", &json!({ "category": "audio" }), deps).unwrap();
             let results = result["results"].as_array().unwrap();
             assert_eq!(results.len(), 1);
-            assert_eq!(results[0]["name"], "main.rs");
+            assert_eq!(results[0]["name"], "song.mp3");
 
             // 非法分类 → 中文参数错
             let err =
-                call_tool("list_resources", &json!({ "category": "video" }), deps).unwrap_err();
+                call_tool("list_resources", &json!({ "category": "media" }), deps).unwrap_err();
             assert!(err.contains("category 非法"), "{err}");
 
             // limit 钳制到 1..=50（0 → 1）
@@ -697,6 +721,73 @@ mod tests {
             assert_eq!(tags[0]["name"], "AI", "按计数降序: {result}");
             assert_eq!(tags[0]["count"], 2);
             assert_eq!(tags[1]["count"], 1);
+        });
+    }
+
+    #[test]
+    fn read_resource_text_web_item_returns_title_url_description() {
+        let env = TestEnv::new();
+        let web_item = {
+            let mut conn = env.lock_conn();
+            resources_service::add_web_resource(
+                &mut conn,
+                &env.resources_dir,
+                AddWebResourceInput {
+                    title: "Rust Book".to_string(),
+                    url: "https://doc.rust-lang.org/book/".to_string(),
+                    description: Some("入门教程".to_string()),
+                    tags: vec!["rust".to_string()],
+                },
+            )
+            .unwrap()
+        };
+
+        env.with_deps(|deps| {
+            // web 行 → 标题 + URL + 备注文本（不读文件路径、不报错）
+            let result = call_tool(
+                "read_resource_text",
+                &json!({ "resource_id": web_item.id }),
+                deps,
+            )
+            .unwrap();
+            assert_eq!(result["category"], "web");
+            assert_eq!(result["url"], "https://doc.rust-lang.org/book/");
+            let text = result["text"].as_str().unwrap();
+            assert!(text.starts_with("# Rust Book\n"), "首行标题: {text:?}");
+            assert!(text.contains("https://doc.rust-lang.org/book/"), "{text:?}");
+            assert!(text.contains("入门教程"), "备注段: {text:?}");
+
+            // description 为空时省略空段（仅标题行 + URL 行）
+            let bare = {
+                let mut conn = env.lock_conn();
+                resources_service::add_web_resource(
+                    &mut conn,
+                    &env.resources_dir,
+                    AddWebResourceInput {
+                        title: "无备注网页".to_string(),
+                        url: "https://example.com".to_string(),
+                        description: None,
+                        tags: vec![],
+                    },
+                )
+                .unwrap()
+            };
+            let result = call_tool(
+                "read_resource_text",
+                &json!({ "resource_id": bare.id }),
+                deps,
+            )
+            .unwrap();
+            assert_eq!(
+                result["text"].as_str().unwrap(),
+                "# 无备注网页\nhttps://example.com"
+            );
+
+            // list_resources 天然兼容：web 分类过滤与输出
+            let result = call_tool("list_resources", &json!({ "category": "web" }), deps).unwrap();
+            assert_eq!(result["total"], 1);
+            assert_eq!(result["results"][0]["category"], "web");
+            assert_eq!(result["results"][0]["name"], "Rust Book");
         });
     }
 

@@ -72,3 +72,29 @@ console.log("无序列表实时渲染测试通过");
   const inactiveImage = specsAt(text.length)[0];
   if (!inactiveImage || inactiveImage.active) throw new Error("光标离开图片链接后应恢复图片替换渲染");
 }
+
+{
+  // 行内 HTML 下划线：隐藏 <u>/<ins> 标签，内容加 cm-md-underline 样式；代码内不处理
+  const text = "前文 <u>下划线</u> 与 <ins>插入</ins>，`<u>代码</u>` 结尾";
+  const specs = collectMarkdownDecorations({ tree: parser.parse(text), doc: text, from: 0, to: text.length, activeLineRanges: [] });
+  const underlineStyles = specs.filter((spec) => spec.kind === "style" && spec.cls === "cm-md-underline");
+  const expectedInner = ["下划线", "插入"];
+  if (underlineStyles.length !== 2 || underlineStyles.some((spec) => !expectedInner.includes(text.slice(spec.from, spec.to)))) {
+    throw new Error("下划线内容应应用 cm-md-underline 样式");
+  }
+  const tagReplaces = specs.filter((spec) => spec.kind === "replace" && /^<\/?(?:u|ins)>$/.test(text.slice(spec.from, spec.to)));
+  if (tagReplaces.length !== 4) {
+    throw new Error("下划线标签应在非光标行隐藏");
+  }
+  const codeStart = text.indexOf("`");
+  if (tagReplaces.some((spec) => spec.from >= codeStart)) {
+    throw new Error("行内代码中的下划线标签不应处理");
+  }
+  const activeSpecs = collectMarkdownDecorations({ tree: parser.parse(text), doc: text, from: 0, to: text.length, activeLineRanges: [{ from: 0, to: text.length }] });
+  if (activeSpecs.some((spec) => spec.kind === "replace" && /^<\/?(?:u|ins)>$/.test(text.slice(spec.from, spec.to)))) {
+    throw new Error("光标所在行应保留下划线标签源码");
+  }
+  if (!activeSpecs.some((spec) => spec.kind === "style" && spec.cls === "cm-md-underline")) {
+    throw new Error("光标所在行仍应保留下划线样式");
+  }
+}

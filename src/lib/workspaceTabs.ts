@@ -1,4 +1,4 @@
-export type DocumentTab = { kind: "note" | "canvas" | "flowchart" | "sketch"; id: string };
+export type DocumentTab = { kind: "note" | "canvas" | "flowchart" | "sketch" | "drawio"; id: string };
 export const WORKSPACE_TAB = "workspace";
 export const documentTabKey = (tab: DocumentTab): string => `${tab.kind}:${tab.id}`;
 

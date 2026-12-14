@@ -1,6 +1,6 @@
 [package]
 name = "qynote"
-version = "0.1.0"
+version = "0.6.0"
 description = "QYNote - 本地优先的 Markdown 笔记库"
 authors = ["bql"]
 edition = "2021"
