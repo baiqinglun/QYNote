@@ -151,3 +151,25 @@ drawio 列表卡片对齐手绘：保存时经 embed export 协议（实机验�
 ### Status
 
 [OK] **Completed**
+
+
+## Session 6: 数据安全 P0 与 v0.7.0 正式发布
+<!-- trellis-session: v=2 fp=b2f0d3c9f7c14f2a -->
+
+**Date**: 2027-01-01
+**Task**: 数据安全 P0 与 v0.7.0 正式发布
+**Branch**: `main`
+
+### Summary
+
+实现 P0 数据安全：笔记/表格停输 2 秒自动保存、连续编辑每 30 秒写本地草稿，异常退出后顶部草稿提示可恢复/导出/丢弃；保存失败或内容修订冲突时阻止退出/导航并支持导出草稿。新增 30 天回收站（保留版本历史与画布引用，设置「数据保护」可恢复）、整库备份（每日自动保留 7 份、手动备份/导出、恢复到独立副本）、版本说明载入历史版本内容。draw.io 纳入 S3 同步与冲突副本，同步下载/删除前校验本地编辑并补全同步后缓存刷新；修复 og:title 空标题回退、网址换行校验与 MCP 网页资源测试死锁。数据库 schema v17（note_trash、note_snapshots）。质量门禁：tsc/build、42/42 前端测试文件、497 项 Rust 测试全绿；构建 Windows x64 NSIS 安装包与 Android arm64-v8a APK（新生成正式 keystore 存于 C:\Users\bql\.qynote\qynote-release.jks，v2/v3 签名校验通过）；创建并公开 GitHub Release v0.7.0（Latest，正式版），附件 SHA-256 与本地一致。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `76953b6` | feat: 自动保存草稿、回收站、整库备份与同步一致性 |
+
+### Status
+
+[OK] **Completed**

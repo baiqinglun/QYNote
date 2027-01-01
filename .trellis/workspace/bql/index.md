@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 5
-- **Last Active**: 2026-12-08
+- **Total Sessions**: 6
+- **Last Active**: 2027-01-01
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~153 | Active |
+| `journal-1.md` | ~180 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 6 | 2027-01-01 | 数据安全 P0 与 v0.7.0 正式发布 | `76953b6` | `main` |
 | 5 | 2026-12-08 | drawio 卡片预览与元数据 | `b73459f` | `main` |
 | 4 | 2026-12-08 | 手绘导入 excalidraw 与 drawio 域 | `c44f0f6`, `3ade500` | `main` |
 | 3 | 2026-12-08 | 管道定时任务 + 卡片回顾视图 + 退出保存改造 | `1915286`, `c0e61c0`, `a71357a`, `7504418` | `main` |
