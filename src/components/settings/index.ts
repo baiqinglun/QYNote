@@ -6,3 +6,4 @@ export { IntegrationSection } from "./IntegrationSection";
 export { McpSection } from "./McpSection";
 export { ShortcutsSection } from "./ShortcutsSection";
 export { SyncSection } from "./SyncSection";
+export { ProtectionSection } from "./ProtectionSection";

@@ -61,6 +61,8 @@ interface NoteInspectorPanelProps {
   onNavigateNote: (id: string) => void;
   onNavigateResource?: (id: string) => void;
   onOpenLinkPicker: () => void;
+  /** 载入指定历史版本内容到编辑器（保存后写入当前笔记） */
+  onRestoreVersion?: (version: number) => Promise<void>;
 }
 
 const HEADING_INDENT: Record<OutlineHeading["level"], string> = {
@@ -85,6 +87,7 @@ export function NoteInspectorPanel({
   onNavigateNote,
   onNavigateResource,
   onOpenLinkPicker,
+  onRestoreVersion,
 }: NoteInspectorPanelProps): JSX.Element {
   const linksQuery = useNoteLinks(noteId);
   const changelogQuery = useNoteChangelog(noteId);
@@ -120,7 +123,21 @@ export function NoteInspectorPanel({
   const [showRawInfo, setShowRawInfo] = useState(false);
   const [editingVersion, setEditingVersion] = useState<number | null>(null);
   const [editingDraft, setEditingDraft] = useState("");
+  const [restoringVersion, setRestoringVersion] = useState<number | null>(null);
   const [infoError, setInfoError] = useState<string | null>(null);
+
+  const handleRestoreVersion = async (version: number) => {
+    if (!onRestoreVersion) return;
+    setInfoError(null);
+    setRestoringVersion(version);
+    try {
+      await onRestoreVersion(version);
+    } catch (error) {
+      setInfoError(error instanceof Error ? error.message : "载入历史版本失败");
+    } finally {
+      setRestoringVersion(null);
+    }
+  };
 
   const outgoingCount = linksQuery.data?.outgoing.length ?? 0;
   const outgoingResourceCount = linksQuery.data?.outgoingResources.length ?? 0;
@@ -641,17 +658,30 @@ export function NoteInspectorPanel({
                             <p className="text-xs font-medium leading-snug text-fg">
                               {rev.summary}
                             </p>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingVersion(rev.version);
-                                setEditingDraft(rev.summary);
-                                setInfoError(null);
-                              }}
-                              className="shrink-0 text-[10px] text-fg-muted hover:text-accent"
-                            >
-                              编辑
-                            </button>
+                            <div className="flex shrink-0 items-center gap-2">
+                              {onRestoreVersion ? (
+                                <button
+                                  type="button"
+                                  disabled={restoringVersion !== null || updateSummaryMutation.isPending}
+                                  onClick={() => void handleRestoreVersion(rev.version)}
+                                  title={`载入 v${rev.version} 的标题、正文、标签与属性`}
+                                  className="text-[10px] text-fg-muted hover:text-accent disabled:opacity-40"
+                                >
+                                  {restoringVersion === rev.version ? "载入中…" : "恢复"}
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingVersion(rev.version);
+                                  setEditingDraft(rev.summary);
+                                  setInfoError(null);
+                                }}
+                                className="text-[10px] text-fg-muted hover:text-accent"
+                              >
+                                编辑
+                              </button>
+                            </div>
                           </div>
                           {rev.detail !== "" ? (
                             <p className="mt-1 text-[11px] leading-relaxed text-fg-secondary">

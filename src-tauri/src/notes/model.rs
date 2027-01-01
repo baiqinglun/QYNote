@@ -70,7 +70,7 @@ impl FromStr for NoteStatus {
 }
 
 /// 列表项：不含正文。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteSummary {
     pub id: String,
@@ -99,7 +99,7 @@ fn default_property_type() -> String {
 }
 
 /// 详情：列表项 + 正文 + 标签 + 自定义属性。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteDetail {
     #[serde(flatten)]
@@ -255,7 +255,7 @@ pub struct NoteLinksResult {
 }
 
 /// 单条版本变更记录。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteRevisionItem {
     pub version: i64,

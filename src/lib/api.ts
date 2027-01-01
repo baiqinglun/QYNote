@@ -47,6 +47,7 @@ import {
   type ImportNotesInput,
   type ImportNotesResult,
   type LibraryInfo,
+  type LocalDraft,
   type McpConfigInput,
   type McpConfigPublic,
   type NoteChangelog,
@@ -136,6 +137,36 @@ export interface ExcallibCatalogItem { id: string; name: string; description: st
 export interface ExcallibLocalItem { fileName: string; name: string; itemCount: number }
 
 export const api = {
+  backupList(): Promise<{ directory: string; entries: { id: string; createdAt: string; automatic: boolean }[] }> {
+    return call("backup_list");
+  },
+  backupCreate(destination: string | null): Promise<string> {
+    return call("backup_create", { destination });
+  },
+  backupRestore(source: string, destination: string): Promise<string> {
+    return call("backup_restore", { source, destination });
+  },
+  listDeletedNotes(): Promise<{ id: string; title: string; kind: NoteKind; deletedAt: string }[]> {
+    return call("list_deleted_notes");
+  },
+  restoreDeletedNote(id: string): Promise<Omit<NoteDetail, "revision" | "libraryId">> {
+    return call("restore_deleted_note", { id });
+  },
+  listNoteSnapshots(id: string): Promise<{ version: number; title: string; createdAt: string }[]> {
+    return call("list_note_snapshots", { id });
+  },
+  getNoteSnapshot(id: string, version: number): Promise<Omit<NoteDetail, "revision" | "libraryId">> {
+    return call("get_note_snapshot", { id, version });
+  },
+  storeDraft(libraryId: string, key: string, draft: LocalDraft | null): Promise<void> {
+    return call("store_draft", { libraryId, key, draft });
+  },
+  listDrafts(): Promise<{ libraryId: string; items: LocalDraft[]; unreadable: number }> {
+    return call("list_drafts");
+  },
+  exportDraft(folder: string, draft: LocalDraft): Promise<string> {
+    return call("export_draft", { folder, draft });
+  },
   excallibsSearch(query: string): Promise<{ items: ExcallibCatalogItem[] }> {
     return call("excallibs_search", { query });
   },
@@ -161,7 +192,7 @@ export const api = {
     return call<NoteDetail>("get_note", { id });
   },
   saveNote(input: SaveInput): Promise<SaveResult> {
-    return call<SaveResult>("save_note", { input });
+    return call<SaveResult>("save_note", { input, baseRevision: input.baseRevision });
   },
   deleteNote(id: string): Promise<void> {
     return call<void>("delete_note", { id });

@@ -1,13 +1,16 @@
 //! Tauri 命令模块。
 
 pub mod ai;
+pub mod backup;
 pub mod canvas;
 pub mod diary;
+pub mod drafts;
 pub mod drawio;
 pub mod excallibs;
 pub mod filters;
 pub mod flowcharts;
 pub mod fonts;
+pub mod history;
 pub mod library;
 pub mod mcp;
 pub mod notes;

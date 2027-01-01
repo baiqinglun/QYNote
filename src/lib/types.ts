@@ -24,6 +24,8 @@ export interface NoteSummary {
 
 /** 详情：列表项 + 正文 + 标签（NoteDetail，serde flatten） */
 export interface NoteDetail extends NoteSummary {
+  revision: string;
+  libraryId: string;
   content: string;
   tags: string[];
   properties: NoteProperty[];
@@ -67,6 +69,7 @@ export interface ImportNotesResult {
 export interface SaveInput {
   id: string;
   baseVersion: number;
+  baseRevision: string;
   title: string;
   kind: NoteKind;
   status?: NoteStatus;
@@ -78,7 +81,16 @@ export interface SaveInput {
 }
 
 /** save_note 返回（SaveResult） */
+export interface LocalDraft extends Required<CreateNoteInput> {
+  key: string;
+  noteId: string;
+  savedAt: string;
+  status: NoteStatus;
+}
+
 export interface SaveResult {
+  revision: string;
+  libraryId: string;
   id: string;
   saveVersion: number;
   savedAt: string;

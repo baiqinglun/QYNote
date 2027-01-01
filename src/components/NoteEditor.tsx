@@ -1,6 +1,6 @@
 import { useWorkspaceViewMotion } from "../hooks/useWorkspaceViewMotion";
 import { useEditorWidth } from "../hooks/useEditorWidth";
-import { useAutoSave, useAutoSaveEnabled } from "../hooks/useAutoSave";
+import { getPendingRestore, useAutoSave, useAutoSaveEnabled } from "../hooks/useAutoSave";
 import { displayShortcut, matchesShortcut, useShortcuts, type ShortcutAction } from "../hooks/useShortcuts";
 import { SlidingWorkspacePanel } from "./SlidingWorkspacePanel";
 import { CompactDialog } from "./CompactDialog";
@@ -404,13 +404,15 @@ function NoteEditor({
     return binding ? `（${displayShortcut(binding.combo)}）` : "";
   };
   const contentWidth = editorWidth === 0 ? "100%" : `${editorWidth}px`;
-  const [title, setTitle] = useState(note.title);
+  // 恢复会话只读取一次：若从本地草稿恢复，首屏即为草稿内容且视为未保存。
+  const restored = getPendingRestore(note.id);
+  const [title, setTitle] = useState(restored?.title ?? note.title);
   // 类型创建后不可更改（UI 无切换入口），只读持有初始值用于保存与徽标展示
   const [kind] = useState<NoteKind>(note.kind);
-  const [noteStatus, setNoteStatus] = useState<NoteStatus>(note.status);
-  const [content, setContent] = useState(note.content);
-  const [tags, setTags] = useState<string[]>(note.tags);
-  const [properties, setProperties] = useState(note.properties ?? []);
+  const [noteStatus, setNoteStatus] = useState<NoteStatus>(restored?.status ?? note.status);
+  const [content, setContent] = useState(restored?.content ?? note.content);
+  const [tags, setTags] = useState<string[]>(restored?.tags ?? note.tags);
+  const [properties, setProperties] = useState(restored?.properties ?? note.properties ?? []);
   const [tagDraft, setTagDraft] = useState("");
   const [savingMode, setSavingMode] = useState<"plain" | "version" | null>(null);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
@@ -578,6 +580,7 @@ function NoteEditor({
     );
   }, [title, kind, noteStatus, content, mergedTags, properties, note]);
 
+  const baseRevision = useRef(note.revision);
   const previousNoteRef = useRef(note);
   useEffect(() => {
     const previous = previousNoteRef.current;
@@ -586,7 +589,8 @@ function NoteEditor({
     const wasClean = title === previous.title && noteStatus === previous.status &&
       content === previous.content && areStringArraysEqual(mergedTags, previous.tags) &&
       JSON.stringify(properties) === JSON.stringify(previous.properties ?? []);
-    if (wasClean) {
+    if (wasClean || !isDirty) {
+      baseRevision.current = note.revision;
       setTitle(note.title);
       setNoteStatus(note.status);
       setContent(note.content);
@@ -600,12 +604,16 @@ function NoteEditor({
     return () => onDirtyChange(false);
   }, [isDirty, onDirtyChange]);
 
-  const handleSave = useCallback(
+  const performSave = useCallback(
     async (bumpVersion: boolean, automatic = false): Promise<boolean> => {
       if (saveMutation.isPending) {
         return false;
       }
       const trimmedTitle = title.trim();
+      if (properties.some((property) => !property.key.trim())) {
+        onStatus({ level: "error", text: "请填写属性名称后再保存。" });
+        return false;
+      }
       if (trimmedTitle === "") {
         onStatus({ level: "error", text: "标题不能为空，请填写标题后再保存。" });
         return false;
@@ -614,7 +622,7 @@ function NoteEditor({
       onStatus(null);
       setSavingMode(bumpVersion ? "version" : "plain");
       const nextTags = normalizeTags([...tags, ...parseTags(tagDraft)]);
-      if (tagDraft !== "") {
+      if (!automatic && tagDraft !== "") {
         setTags(nextTags);
         setTagDraft("");
       }
@@ -623,6 +631,7 @@ function NoteEditor({
         const result = await saveMutation.mutateAsync({
           id: note.id,
           baseVersion: note.saveVersion,
+          baseRevision: baseRevision.current,
           title: trimmedTitle,
           kind,
           status: noteStatus,
@@ -632,10 +641,13 @@ function NoteEditor({
           changeSummary: bumpVersion ? changeSummary.trim() || undefined : undefined,
           bumpVersion,
         });
+        baseRevision.current = result.revision;
         if (bumpVersion) {
           onChangeSummaryChange("");
           onStatus({ level: "ok", text: `已保存并更新至 v${result.saveVersion}` });
-        } else if (!automatic) {
+        } else if (automatic) {
+          onStatus({ level: "ok", text: "已自动保存" });
+        } else {
           onStatus({ level: "ok", text: `已保存（版本保持 v${result.saveVersion}）` });
         }
         return true;
@@ -671,6 +683,20 @@ function NoteEditor({
     ],
   );
 
+  const handleRestoreVersion = useCallback(async (version: number) => {
+    const snapshot = await api.getNoteSnapshot(note.id, version);
+    setTitle(snapshot.title);
+    setContent(snapshot.content);
+    setTags(snapshot.tags);
+    setProperties(snapshot.properties ?? []);
+    setTagDraft("");
+    onStatus({ level: "ok", text: `已载入 v${version} 的内容，保存后写入当前笔记` });
+  }, [note.id, onStatus]);
+
+  const handleSave = useAutoSave(note, isDirty, {
+    title, status: noteStatus, content: content, tags: mergedTags, properties,
+  }, performSave, onStatus);
+
   useEffect(() => {
     saveHandleRef.current = () => handleSave(false);
     return () => {
@@ -678,10 +704,8 @@ function NoteEditor({
     };
   }, [handleSave, saveHandleRef]);
 
-  useAutoSave(isDirty && title.trim() !== "" && properties.every((property) => property.key.trim() !== ""), saveMutation.isPending,
-    JSON.stringify([title, noteStatus, content, mergedTags, properties]), () => handleSave(false, true));
-
-  const handleConfirmDelete = () => {
+  const handleConfirmDelete = async () => {
+    if (isDirty && !(await handleSave(false))) { setShowDeleteDialog(false); return; }
     deleteMutation.mutate(note.id, {
       onSuccess: () => {
         setShowDeleteDialog(false);
@@ -1475,6 +1499,7 @@ function NoteEditor({
         }
         setShowLinkPicker(true);
       }}
+      onRestoreVersion={handleRestoreVersion}
     />
   );
 
@@ -1955,7 +1980,7 @@ function NoteEditor({
       <ConfirmDialog
         isOpen={showDeleteDialog}
         title="删除这条笔记？"
-        description={`将永久删除「${note.title}」及其本地 Markdown 文件，删除后引用该笔记的链接会失效且无法恢复。`}
+        description={`「${note.title}」将移入回收站，引用会暂时失效。30 天内可在设置的「数据保护」中恢复。`}
         isLoading={deleteMutation.isPending}
         onClose={() => setShowDeleteDialog(false)}
         actions={[

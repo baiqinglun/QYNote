@@ -1,3 +1,5 @@
+import { editingDraft } from "./hooks/useAutoSave";
+import { DraftRecovery } from "./components/DraftRecovery";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CaptureResultDialog } from "./components/CaptureResultDialog";
 import { SlidingWorkspacePanel } from "./components/SlidingWorkspacePanel";
@@ -229,6 +231,8 @@ function App(): JSX.Element {
   const [activeTabKey, setActiveTabKey] = useState(WORKSPACE_TAB);
   const workspaceViewRef = useRef<HTMLDivElement>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  /** 恢复本地草稿时递增，强制重挂载编辑器以读取草稿初始内容 */
+  const [editorRestoreNonce, setEditorRestoreNonce] = useState(0);
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
@@ -278,9 +282,12 @@ function App(): JSX.Element {
     const currentPath = activeSection === "notes" && selectedId ? `notes/${selectedId}.md`
       : activeSection === "flowcharts" && openedFlowchartFile ? `flowcharts/${openedFlowchartFile}.md`
       : activeSection === "sketches" && openedSketchFile ? `sketches/${openedSketchFile}.excalidraw`
+      : activeSection === "drawio" && openedDrawioFile ? `drawio/${openedDrawioFile}.drawio`
+      : activeSection === "todos" ? "todos/todos.json"
+      : activeSection === "diary" ? "diary/"
       : null;
     if (currentPath && status.lastRun?.report.details.some((item) =>
-      item.path === currentPath && (item.action === "download" || item.action === "conflict" || item.action === "delete"))) {
+      (item.path === currentPath || (currentPath === "diary/" && item.path.startsWith(currentPath))) && (item.action === "download" || item.action === "conflict" || item.action === "delete"))) {
       setSyncChange(currentPath);
     }
   }, (message) => showNotice("同步失败：" + message));
@@ -296,7 +303,8 @@ function App(): JSX.Element {
   // 定时调度处置结果（scheduler://event）→ 右下角提示 + 失效触发记录/产出缓存
   useSchedulerListener(showNotice);
   // 应用级退出保存：窗口关闭请求先执行全部编辑域 flush，再放行关闭
-  useExitSave();
+  const exit = useExitSave();
+  const guard = exit.guard;
   const [showSettings, setShowSettings] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("appearance");
   const [importDialog, setImportDialog] = useState<{
@@ -789,9 +797,7 @@ function App(): JSX.Element {
       ) {
         return;
       }
-      // 导航不再拦截保存：切换 tab / 关闭卡片直接执行，
-      // 挂起改动由各编辑域的卸载 flush（useAutoSave / 各视图 hook）静默写盘。
-      executeAction(action);
+      void guard(() => executeAction(action));
     },
     [
       activeSection,
@@ -805,6 +811,7 @@ function App(): JSX.Element {
       selectedResourceId,
       activeTabKey,
       executeAction,
+      guard,
     ],
   );
 
@@ -1306,6 +1313,27 @@ function App(): JSX.Element {
   return (
     <div ref={workspaceShellRef} className="workspace-shell flex flex-col bg-canvas text-fg">
       <RecoveryBanner />
+      <DraftRecovery onOpenNote={(draft) => {
+        setEditorRestoreNonce((value) => value + 1);
+        requestAction({ type: "select", id: draft.noteId });
+      }} />
+      <ConfirmDialog
+        isOpen={exit.blocked !== null}
+        isLoading={exit.busy}
+        title="仍有未保存的修改"
+        description={exit.message}
+        onClose={exit.cancel}
+        actions={[
+          { label: "继续编辑", variant: "secondary", onClick: exit.cancel },
+          ...(editingDraft() ? [
+            { label: "导出草稿", variant: "secondary" as const, onClick: () => void exit.exportCopy() },
+            { label: "保留草稿后离开", variant: "secondary" as const, onClick: () => {
+              if (exit.blocked) void exit.leaveWithDraft(exit.blocked);
+            } },
+          ] : []),
+          { label: "保存并继续", variant: "primary", onClick: () => { if (exit.blocked) void guard(exit.blocked, true); } },
+        ]}
+      />
 
       <div className="flex min-h-0 flex-1">
         {compactLayout ? (
@@ -1582,6 +1610,7 @@ function App(): JSX.Element {
               />
             ) : (
               <NoteEditorContainer
+                key={`${selectedId}:${editorRestoreNonce}`}
                 id={selectedId}
                 notes={allNotes}
                 notesById={notesById}

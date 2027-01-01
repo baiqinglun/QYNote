@@ -16,6 +16,7 @@ export function useDeleteNote(): UseMutationResult<void, Error, string> {
       void queryClient.invalidateQueries({ queryKey: ["resource-backlinks"] });
       void queryClient.invalidateQueries({ queryKey: ["resource-reference-counts"] });
       void queryClient.invalidateQueries({ queryKey: ["tags"] });
+      void queryClient.invalidateQueries({ queryKey: ["deleted-notes"] });
     },
   });
 }

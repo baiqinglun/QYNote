@@ -2,6 +2,8 @@
 //! 业务逻辑全部下沉 `notes::service`，本层只做锁与转发（design.md §7）。
 //! 写路径成功后向 AI 记忆 changelog 追加事件（best-effort，见 `ai::memory`）。
 
+use serde::Serialize;
+use crate::storage::files::sha256_hex;
 use rusqlite::{params, Connection};
 use tauri::State;
 
@@ -18,7 +20,7 @@ use crate::RecoveryState;
 
 /// 锁住项目库上下文（连接 + 当前目录）。持有锁的临界区覆盖「文件 IO + 事务」，
 /// 实现「每个库串行处理写入」（ARCHITECTURE.md §3）并跟随项目文件夹实时切换。
-fn lock_library(state: &LibraryState) -> AppResult<std::sync::MutexGuard<'_, LibraryRuntime>> {
+pub(super) fn lock_library(state: &LibraryState) -> AppResult<std::sync::MutexGuard<'_, LibraryRuntime>> {
     state
         .0
         .lock()
@@ -104,16 +106,47 @@ fn note_tags(conn: &Connection, note_id: &str) -> Vec<String> {
     }
 }
 
+// The visible changelog version only advances on explicit version saves.
+// Bind every edit to the exact library, file contents and metadata it opened.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Versioned<T> {
+    #[serde(flatten)]
+    value: T,
+    revision: String,
+    library_id: String,
+}
+
+pub(super) fn library_id(rt: &LibraryRuntime) -> String {
+    sha256_hex(rt.paths.root.to_string_lossy().as_bytes())
+}
+
+fn versioned<T>(rt: &LibraryRuntime, detail: NoteDetail, result: impl FnOnce(NoteDetail) -> T) -> AppResult<Versioned<T>> {
+    let library_id = library_id(rt);
+    let bytes = serde_json::to_vec(&(&library_id, &detail))
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    Ok(Versioned { revision: sha256_hex(&bytes), library_id, value: result(detail) })
+}
+
+fn check_revision(rt: &LibraryRuntime, id: &str, expected: &str) -> AppResult<()> {
+    let current = service::get_note(&rt.conn, &rt.paths.notes_dir, id)?;
+    let current_version = current.summary.save_version;
+    if versioned(rt, current, |_| ())?.revision != expected {
+        return Err(AppError::VersionConflict { current_version });
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn create_note(
     library: State<'_, LibraryState>,
     input: CreateNoteInput,
-) -> Result<NoteDetail, AppError> {
+) -> Result<Versioned<NoteDetail>, AppError> {
     let mut rt = lock_library(&library)?;
     let notes_dir = rt.paths.notes_dir.clone();
     let detail = service::create_note(&mut rt.conn, &notes_dir, input)?;
     record_created(&rt, &detail);
-    Ok(detail)
+    versioned(&rt, detail, |d| d)
 }
 
 #[tauri::command]
@@ -153,17 +186,20 @@ pub async fn list_note_cards(
 pub async fn get_note(
     library: State<'_, LibraryState>,
     id: String,
-) -> Result<NoteDetail, AppError> {
+) -> Result<Versioned<NoteDetail>, AppError> {
     let rt = lock_library(&library)?;
-    service::get_note(&rt.conn, &rt.paths.notes_dir, &id)
+    let detail = service::get_note(&rt.conn, &rt.paths.notes_dir, &id)?;
+    versioned(&rt, detail, |d| d)
 }
 
 #[tauri::command]
 pub async fn save_note(
     library: State<'_, LibraryState>,
     input: SaveInput,
-) -> Result<SaveResult, AppError> {
+    base_revision: String,
+) -> Result<Versioned<SaveResult>, AppError> {
     let mut rt = lock_library(&library)?;
+    check_revision(&rt, &input.id, &base_revision)?;
     let notes_dir = rt.paths.notes_dir.clone();
     // `SaveInput` 按值交给 service；先克隆记忆事件所需载荷（保存成功后库内即为其值）
     let payload = (
@@ -175,7 +211,8 @@ pub async fn save_note(
     let result = service::save_note(&mut rt.conn, &notes_dir, input)?;
     let (id, title, kind, tags) = payload;
     record_saved(&rt, &id, &title, kind, &tags);
-    Ok(result)
+    let detail = service::get_note(&rt.conn, &notes_dir, &id)?;
+    versioned(&rt, detail, |_| result)
 }
 
 #[tauri::command]
@@ -357,6 +394,21 @@ mod tests {
             default_root: dir.to_path_buf(),
             config_path: dir.join("config.json"),
         }
+    }
+
+    #[test]
+    fn same_version_external_edit_blocks_stale_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = setup(dir.path());
+        std::fs::create_dir_all(&rt.paths.notes_dir).unwrap();
+        let detail = service::create_note(&mut rt.conn, &rt.paths.notes_dir, CreateNoteInput {
+            kind: NoteKind::Card, title: "example".into(), content: None, tags: vec![], properties:vec![]
+        }).unwrap();
+        let id = detail.summary.id.clone();
+        let token = versioned(&rt,detail,|_| ()).unwrap().revision;
+        check_revision(&rt,&id,&token).unwrap();
+        std::fs::write(crate::storage::files::note_file_path(&rt.paths.notes_dir,&id),"remote").unwrap();
+        assert!(matches!(check_revision(&rt,&id,&token),Err(AppError::VersionConflict { .. })));
     }
 
     /// UI 写路径挂接：create/save/import/delete 各产生对应 changelog 事件，

@@ -26,7 +26,7 @@ export function canvasStrokesQueryKey(canvasId: string): readonly unknown[] {
   return ["canvas-strokes", canvasId];
 }
 
-import { markAutoSavePending, registerExitFlush } from "../lib/autoSave";
+import { scheduleAutoSave, MAX_SAVE_MS, registerExitFlush } from "../lib/autoSave";
 
 /** 撤销栈上限（PRD D6：会话内操作栈） */
 const UNDO_STACK_LIMIT = 100;
@@ -200,7 +200,7 @@ export function useStrokes(canvasId: string) {
   /** 本地已擦除、待随保存循环删除的笔画 id（撤销恢复时移出） */
   const pendingDeleteIdsRef = useRef<Set<string>>(new Set());
   const saveTimerRef = useRef<number | null>(null);
-  const savingRef = useRef(false);
+  const savingRef = useRef<Promise<void> | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   /** 当前挂载画布 id（事件回调 / 保存循环中读取，避免闭包旧态） */
@@ -242,7 +242,7 @@ export function useStrokes(canvasId: string) {
 
   /** 排队保存（退出保存模型：只挂起标记，由卸载 flush / 窗口关闭 flush 统一写盘） */
   const scheduleSave = useCallback(() => {
-    markAutoSavePending(saveTimerRef);
+    scheduleAutoSave(saveTimerRef, () => flushRef.current());
   }, []);
 
   // ---------------------------------------------------------------------------
@@ -433,67 +433,72 @@ export function useStrokes(canvasId: string) {
   // 保证「擦除后立即撤销恢复」时恢复性 upsert 晚于 delete。
   // ---------------------------------------------------------------------------
   const runSaveLoop = useCallback(async () => {
-    if (savingRef.current) {
-      return;
-    }
+    while (savingRef.current) await savingRef.current;
     const targetId = canvasIdRef.current;
-    savingRef.current = true;
-    setIsSaving(true);
-    try {
-      for (let guard = 0; guard < 10; guard += 1) {
-        // 画布已切走：中止（数据改由切换 effect 抓取落库，防止旧数据错写新画布）
-        if (canvasIdRef.current !== targetId) {
-          break;
-        }
-        const deleteIds = [...pendingDeleteIdsRef.current].filter(
-          (id) => !strokesRef.current.some((stroke) => stroke.id === id),
-        );
-        const patches = buildStrokesPatches(strokesRef.current, savedRef.current);
-        if (deleteIds.length === 0 && patches.length === 0) {
-          break;
-        }
-        if (deleteIds.length > 0) {
-          await api.canvasDeleteStrokes({ canvasId: targetId, ids: deleteIds });
-          // await 期间切走：丢弃结果、不回写基准（否则旧画布基准会污染新画布 diff）
+    const saving = (async () => {
+      setIsSaving(true);
+      try {
+        for (let guard = 0; guard < 10; guard += 1) {
+          // 画布已切走：中止（数据改由切换 effect 抓取落库，防止旧数据错写新画布）
           if (canvasIdRef.current !== targetId) {
             break;
           }
-          const deletedSet = new Set(deleteIds);
-          for (const id of deleteIds) {
-            savedRef.current.delete(id);
-            pendingDeleteIdsRef.current.delete(id);
-          }
-          queryClient.setQueryData<CanvasStroke[]>(
-            canvasStrokesQueryKey(targetId),
-            (old) =>
-              old
-                ? old.filter((stroke) => !deletedSet.has(stroke.id))
-                : old,
+          const deleteIds = [...pendingDeleteIdsRef.current].filter(
+            (id) => !strokesRef.current.some((stroke) => stroke.id === id),
           );
-        }
-        if (patches.length > 0) {
-          const serverStrokes = await api.canvasSaveStrokes({
-            canvasId: targetId,
-            strokes: patches,
-          });
-          if (canvasIdRef.current !== targetId) {
+          const patches = buildStrokesPatches(strokesRef.current, savedRef.current);
+          if (deleteIds.length === 0 && patches.length === 0) {
             break;
           }
-          savedRef.current = new Map(
-            serverStrokes.map((stroke) => [stroke.id, stroke]),
-          );
-          queryClient.setQueryData<CanvasStroke[]>(
-            canvasStrokesQueryKey(targetId),
-            serverStrokes,
-          );
+          if (deleteIds.length > 0) {
+            await api.canvasDeleteStrokes({ canvasId: targetId, ids: deleteIds });
+            // await 期间切走：丢弃结果、不回写基准（否则旧画布基准会污染新画布 diff）
+            if (canvasIdRef.current !== targetId) {
+              break;
+            }
+            const deletedSet = new Set(deleteIds);
+            for (const id of deleteIds) {
+              savedRef.current.delete(id);
+              pendingDeleteIdsRef.current.delete(id);
+            }
+            queryClient.setQueryData<CanvasStroke[]>(
+              canvasStrokesQueryKey(targetId),
+              (old) =>
+                old
+                  ? old.filter((stroke) => !deletedSet.has(stroke.id))
+                  : old,
+            );
+          }
+          if (patches.length > 0) {
+            const serverStrokes = await api.canvasSaveStrokes({
+              canvasId: targetId,
+              strokes: patches,
+            });
+            if (canvasIdRef.current !== targetId) {
+              break;
+            }
+            savedRef.current = new Map(
+              serverStrokes.map((stroke) => [stroke.id, stroke]),
+            );
+            queryClient.setQueryData<CanvasStroke[]>(
+              canvasStrokesQueryKey(targetId),
+              serverStrokes,
+            );
+          }
         }
+        setSaveError(null);
+      } catch (err) {
+        setSaveError(err instanceof Error ? err.message : "保存画布笔画失败");
+        throw err;
+      } finally {
+        setIsSaving(false);
       }
-      setSaveError(null);
-    } catch (err) {
-      setSaveError(err instanceof Error ? err.message : "保存画布笔画失败");
+    })();
+    savingRef.current = saving;
+    try {
+      await saving;
     } finally {
-      savingRef.current = false;
-      setIsSaving(false);
+      if (savingRef.current === saving) savingRef.current = null;
     }
   }, [queryClient]);
 
@@ -517,10 +522,13 @@ export function useStrokes(canvasId: string) {
     flushRef.current = flush;
   }, [flush]);
 
-  // 退出保存：窗口关闭 / pagehide 时，有挂起改动才写盘
-  useEffect(() => registerExitFlush(() => {
-    if (saveTimerRef.current !== null) return flushRef.current();
-  }), []);
+  useEffect(() => {
+    const stop = registerExitFlush(() => flushRef.current());
+    const timer = window.setInterval(() => {
+      if (saveTimerRef.current !== null) void flushRef.current().catch(() => {});
+    }, MAX_SAVE_MS);
+    return () => { stop(); window.clearInterval(timer); };
+  }, []);
 
   // 卸载时 flush（section 切换即 CanvasView 卸载）
   useEffect(() => {
@@ -529,7 +537,7 @@ export function useStrokes(canvasId: string) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
-      void flushRef.current();
+      void flushRef.current().catch(() => {});
     };
   }, []);
 

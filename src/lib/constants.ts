@@ -89,6 +89,7 @@ export type SettingsSection =
   | "editor"
   | "folders"
   | "sync"
+  | "protection"
   | "ai"
   | "integrations"
   | "mcp"

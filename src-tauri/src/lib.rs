@@ -85,6 +85,7 @@ pub fn run() {
             app.manage(RecoveryState(Mutex::new(report)));
             app.manage(AbortRegistry::new());
             app.manage(SyncRunGuard::new());
+            commands::backup::spawn_daily(app.handle().clone());
             app.manage(PipelineRunGuard::new());
             // Zotero 本地接收服务状态（生命周期独立于库锁，绑定失败仅记状态不影响启动）
             app.manage(zotero::localserver::LocalServerState::new());
@@ -192,6 +193,16 @@ pub fn run() {
             commands::notes::list_note_cards,
             commands::notes::get_note,
             commands::notes::save_note,
+            commands::drafts::store_draft,
+            commands::drafts::list_drafts,
+            commands::drafts::export_draft,
+            commands::backup::backup_list,
+            commands::backup::backup_create,
+            commands::backup::backup_restore,
+            commands::history::list_deleted_notes,
+            commands::history::restore_deleted_note,
+            commands::history::list_note_snapshots,
+            commands::history::get_note_snapshot,
             commands::notes::delete_note,
             commands::notes::get_recovery_report,
             commands::notes::list_note_links,

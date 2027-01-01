@@ -57,6 +57,7 @@ export function DrawioEditor({
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const initialXmlRef = useRef(initialXml);
   /** 保存基线：上次成功落盘的 xml（装载即设为初始内容，打开未编辑不落盘） */
+  const latestXmlRef = useRef(initialXml);
   const savedXmlRef = useRef(initialXml);
   /** 在途保存串行化 */
   const savingRef = useRef<Promise<void> | null>(null);
@@ -97,7 +98,7 @@ export function DrawioEditor({
       if (savingRef.current === next) {
         savingRef.current = null;
       }
-    });
+    }).catch(() => {});
     return next;
   }, []);
 
@@ -144,10 +145,7 @@ export function DrawioEditor({
   const flushPending = useCallback((): Promise<void> => {
     const debouncer = debouncerRef.current;
     const xml = debouncer !== null ? debouncer.flush() : null;
-    if (xml === null) {
-      return Promise.resolve();
-    }
-    return persistXml(xml).catch(() => {});
+    return persistXml(xml ?? latestXmlRef.current);
   }, [persistXml]);
 
   // 退出保存注册表：窗口关闭 / pagehide 时有挂起改动才写盘
@@ -197,11 +195,12 @@ export function DrawioEditor({
         }
         case "save":
         case "autosave": {
+          latestXmlRef.current = parsed.xml;
           debouncerRef.current?.schedule(parsed.xml);
           break;
         }
         case "exit": {
-          void flushPending().then(() => onExitRef.current());
+          void flushPending().then(() => onExitRef.current()).catch(() => {});
           break;
         }
         case "export": {

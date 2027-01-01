@@ -1,3 +1,4 @@
+import { registerExitFlush } from "../../lib/autoSave";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   useDiaryEntry,
@@ -174,18 +175,24 @@ export function DiaryView({
 
   /** 排空待保存队列（切日期 / 卸载前调用） */
   const flushAllPending = useCallback(async (): Promise<void> => {
+    await saveChainRef.current;
     for (let guard = 0; guard < 10; guard += 1) {
       if (pendingRef.current === null) {
         break;
       }
+      const current = pendingRef.current;
       await flushPendingSave();
+      if (current === pendingRef.current) throw new Error("日记未保存");
     }
+    if (pendingRef.current) throw new Error("日记仍有未保存内容");
   }, [flushPendingSave]);
 
   const flushAllRef = useRef(flushAllPending);
   useEffect(() => {
     flushAllRef.current = flushAllPending;
   }, [flushAllPending]);
+
+  useEffect(() => registerExitFlush(() => flushAllRef.current()), []);
 
   // 卸载 flush（切换 section 即 DiaryView 卸载，对齐 SketchView 模式）
   useEffect(() => {
@@ -222,7 +229,7 @@ export function DiaryView({
         return;
       }
       void (async () => {
-        await flushAllPending();
+        try { await flushAllPending(); } catch { return; }
         loadedDateRef.current = null;
         pendingRef.current = null;
         setContent("");

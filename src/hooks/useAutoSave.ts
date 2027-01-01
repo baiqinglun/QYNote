@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
-import { registerExitFlush } from "../lib/autoSave";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { api } from "../lib/api";
+import type { LocalDraft, NoteDetail, SaveStatus } from "../lib/types";
+import { IDLE_SAVE_MS, MAX_SAVE_MS, registerExitFlush } from "../lib/autoSave";
 
 const KEY = "qynote-auto-save";
 const EVENT = "qynote-auto-save-change";
@@ -27,42 +29,128 @@ export function setAutoSaveEnabled(value: boolean): void {
   window.dispatchEvent(new Event(EVENT));
 }
 
-/**
- * 笔记/表格编辑器的自动保存：不按定时落盘，只在「退出时机」保存挂起改动——
- * 1. 全局注册表：窗口关闭请求 / pagehide 时执行（registerExitFlush）；
- * 2. 组件卸载（切换笔记 / 关闭编辑器）时立即执行。
- */
-export function useAutoSave(dirty: boolean, pending: boolean, snapshot: string, save: () => Promise<boolean>): void {
+// Only one note/table editor is mounted. A recovery copy uses a fresh key per
+// mount, so opening the same note after a crash cannot erase the older draft.
+let preserve: (() => Promise<void>) | undefined;
+export async function preserveDraft() {
+  if (!preserve) throw new Error("未找到草稿");
+  await preserve();
+}
+let currentDraft: (() => LocalDraft | null) | undefined;
+export function editingDraft(): LocalDraft | null { return currentDraft?.() ?? null; }
+
+// Drafts written by a live editor must not be offered as crash recovery.
+const activeSessions = new Set<string>();
+export function activeDraftKeys(): Set<string> { return new Set(activeSessions); }
+
+// A recovery copy requested from the draft banner is applied once on mount.
+let pendingRestore: LocalDraft | null = null;
+export function setPendingRestore(draft: LocalDraft): void { pendingRestore = draft; }
+export function getPendingRestore(noteId: string): LocalDraft | null {
+  return pendingRestore !== null && pendingRestore.noteId === noteId ? pendingRestore : null;
+}
+
+type DraftFields = Pick<LocalDraft, "title" | "content" | "status" | "tags" | "properties">;
+
+export function useAutoSave(
+  note: NoteDetail,
+  dirty: boolean,
+  fields: DraftFields,
+  save: (bump: boolean, automatic: boolean) => Promise<boolean>,
+  report: (value: SaveStatus) => void,
+) {
   const active = useAutoSaveEnabled();
-  const saveRef = useRef(save);
-  const snapshotRef = useRef(snapshot);
-  const dirtyRef = useRef(dirty);
-  const pendingRef = useRef(pending);
-  const failedSnapshot = useRef<string | null>(null);
-  saveRef.current = save;
-  snapshotRef.current = snapshot;
-  dirtyRef.current = dirty;
-  pendingRef.current = pending;
+  const [restored] = useState<LocalDraft | null>(() => getPendingRestore(note.id));
+  const session = useRef<string>();
+  session.current ??= restored?.key ?? crypto.randomUUID();
+  const key = session.current;
+  const signature = JSON.stringify(fields);
+  const state = useRef({ dirty, active, fields, signature, save, report });
+  state.current = { dirty, active, fields, signature, save, report };
+  const inFlight = useRef<Promise<boolean> | null>(null);
+  const writes = useRef(Promise.resolve());
+  const hasCopy = useRef(restored !== null);
+  const libraryId = note.libraryId;
+  const noteId = note.id;
+  const kind = note.kind;
 
-  const flush = useCallback(async () => {
-    // 与旧定时保存同一准入条件：开关开启 + 有效改动 + 无在途保存 + 上次失败后内容未变（避免无意义重试）
-    if (!active || !dirtyRef.current || pendingRef.current || snapshotRef.current === failedSnapshot.current) {
-      return;
+  const draft = useCallback((): LocalDraft | null => state.current.dirty ? {
+    ...state.current.fields, key, noteId, kind, savedAt: new Date().toISOString(),
+  } : null, [key, noteId, kind]);
+
+  // Serialize writes and cleanup so a delayed write cannot resurrect a saved copy.
+  const checkpoint = useCallback((value: LocalDraft | null) => {
+    if (!value && !hasCopy.current) return writes.current;
+    hasCopy.current = value !== null;
+    writes.current = writes.current.then(() => api.storeDraft(libraryId, key, value)).catch(() => {
+      state.current.report({ level: "error", text: "本地草稿写入或清理失败，请检查磁盘空间并手动保存。" });
+    });
+    return writes.current;
+  }, [key, libraryId]);
+
+  const commit = useCallback(async (bump: boolean, automatic = false) => {
+    while (inFlight.current) {
+      if (!(await inFlight.current)) return false;
+      if (!state.current.dirty && !bump) return true;
     }
-    const savingSnapshot = snapshotRef.current;
-    const success = await saveRef.current().catch(() => false);
-    failedSnapshot.current = success ? null : savingSnapshot;
-  }, [active]);
-  const flushRef = useRef(flush);
+    const before = state.current;
+    const task = before.save(bump, automatic).catch(() => false);
+    inFlight.current = task;
+    try {
+      const success = await task;
+      if (!success) await checkpoint(draft());
+      else if (state.current.signature === before.signature) await checkpoint(null);
+      return success;
+    } finally {
+      inFlight.current = null;
+    }
+  }, [checkpoint, draft]);
+
+  const flush = useCallback(async (explicit = false) => {
+    if (inFlight.current && !(await inFlight.current)) throw new Error("保存失败");
+    if (state.current.dirty) {
+      await checkpoint(draft());
+      if (!explicit && !state.current.active) throw new Error("自动保存已关闭");
+      const before = state.current.signature;
+      if (!(await commit(false, true))) throw new Error("保存失败");
+      if (before !== state.current.signature && state.current.dirty) {
+        await checkpoint(draft());
+        throw new Error("保存期间内容发生了变化");
+      }
+    }
+    await writes.current;
+  }, [checkpoint, commit, draft]);
+
   useEffect(() => {
-    flushRef.current = flush;
-  }, [flush]);
+    currentDraft = draft;
+    preserve = async () => {
+      await writes.current;
+      const value = draft();
+      if (!value) return;
+      await api.storeDraft(libraryId, key, value);
+      window.dispatchEvent(new Event("qynote-drafts"));
+    };
+    const unregister = registerExitFlush(flush);
+    activeSessions.add(key);
+    if (pendingRestore?.key === key) pendingRestore = null;
+    const timer = window.setInterval(() => {
+      if (state.current.dirty) void checkpoint(draft());
+    }, MAX_SAVE_MS);
+    return () => {
+      unregister();
+      activeSessions.delete(key);
+      if (currentDraft === draft) { currentDraft = undefined; preserve = undefined; }
+      window.clearInterval(timer);
+      if (state.current.dirty && !inFlight.current) void checkpoint(draft());
+    };
+  }, [key, checkpoint, draft, flush]);
 
-  // 退出保存：窗口关闭 / pagehide 时统一执行
-  useEffect(() => registerExitFlush(() => flushRef.current()), []);
+  useEffect(() => {
+    if (!dirty) { void checkpoint(null); return; }
+    const copy = window.setTimeout(() => void checkpoint(draft()), 400);
+    const timer = active ? window.setTimeout(() => void commit(false, true), IDLE_SAVE_MS) : undefined;
+    return () => { window.clearTimeout(copy); window.clearTimeout(timer); };
+  }, [signature, dirty, active, commit, checkpoint, draft]);
 
-  // 卸载（切换笔记 / 关闭编辑器）时保存挂起改动
-  useEffect(() => () => {
-    void flushRef.current();
-  }, []);
+  return commit;
 }

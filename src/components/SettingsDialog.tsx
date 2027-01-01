@@ -9,12 +9,14 @@ import {
   FolderSection,
   IntegrationSection,
   McpSection,
+  ProtectionSection,
   ShortcutsSection,
   SyncSection,
 } from "./settings";
 import {
   FolderIcon,
   CodeIcon,
+  HistoryIcon,
   KeyboardIcon,
   LinkIcon,
   PlugIcon,
@@ -47,6 +49,7 @@ const SECTION_ITEMS: { key: SettingsSection; label: string; icon: JSX.Element }[
   { key: "editor", label: "编辑器", icon: <CodeIcon size={15} /> },
   { key: "folders", label: "文件夹", icon: <FolderIcon size={15} /> },
   { key: "sync", label: "同步", icon: <RefreshIcon size={15} /> },
+  { key: "protection", label: "数据保护", icon: <HistoryIcon size={15} /> },
   { key: "ai", label: "AI", icon: <SparklesIcon size={15} /> },
   { key: "integrations", label: "集成", icon: <PlugIcon size={15} /> },
   { key: "mcp", label: "MCP", icon: <LinkIcon size={15} /> },
@@ -115,6 +118,8 @@ export function SettingsDialog({
         );
       case "sync":
         return <SyncSection isOpen={isOpen} />;
+      case "protection":
+        return <ProtectionSection isOpen={isOpen} />;
       case "ai":
         return <AiSection isOpen={isOpen} />;
       case "integrations":

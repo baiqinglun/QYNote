@@ -85,12 +85,16 @@ export function useSyncLibraryRefresh(onChanged?: (status: SyncStatus) => void, 
       }).catch(() => {
         if (!disposed) void queryClient.invalidateQueries({ queryKey: ["sync-status"] });
       });
-      for (const key of ["notes", "note-cards", "resources", "resource-reference-counts", "resource-backlinks", "tags", "templates", "canvases"]) {
+      for (const key of ["notes", "note-cards", "resources", "resource-reference-counts", "resource-backlinks", "tags", "templates", "canvases", "todos", "diary-templates"]) {
         void queryClient.invalidateQueries({ queryKey: [key] });
       }
-      for (const key of ["flowcharts", "sketches"]) {
+      // Mark active documents stale without replacing their drafts. Even an
+      // Infinity-staleTime query must fetch the synced file on the next mount.
+      for (const key of ["flowcharts", "sketches", "drawios", "diary"]) {
         void queryClient.invalidateQueries({ queryKey: [key], exact: true });
-        queryClient.removeQueries({ queryKey: [key, "doc"], type: "inactive" });
+        const queryKey = [key, key === "diary" ? "entry" : "doc"];
+        void queryClient.invalidateQueries({ queryKey, refetchType: "none" });
+        queryClient.removeQueries({ queryKey, type: "inactive" });
       }
       queryClient.removeQueries({ queryKey: ["note"], type: "inactive" });
     }).then((stop) => {

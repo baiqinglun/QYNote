@@ -41,7 +41,7 @@ pub(crate) fn now_rfc3339() -> String {
 /// note id 必须为 UUID 形态才允许参与文件路径拼接（`<notes_dir>/<id>.md`）：
 /// 显式拒绝 `../`、绝对路径等片段，防止路径穿越（当前库内 id 均由
 /// `create_note` 生成，此处是纵深防御，不依赖上游约束）。
-fn require_valid_note_id(id: &str) -> AppResult<()> {
+pub(super) fn require_valid_note_id(id: &str) -> AppResult<()> {
     if uuid::Uuid::parse_str(id).is_ok() {
         Ok(())
     } else {
@@ -158,7 +158,20 @@ pub fn create_note(
     let init_detail = build_initial_detail(&title, char_count, &tags);
 
     std::fs::create_dir_all(notes_dir)?;
-
+    let note = NoteDetail {
+        summary: NoteSummary {
+            id: id.clone(),
+            kind: input.kind,
+            title: title.clone(),
+            status: NoteStatus::Draft,
+            save_version: 1,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        },
+        content,
+        tags,
+        properties,
+    };
     {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
@@ -166,9 +179,9 @@ pub fn create_note(
              VALUES (?1, ?2, ?3, 'draft', 1, ?4, ?4, ?5)",
             params![id, input.kind.as_str(), title, now, properties_json],
         )?;
-        insert_tags(&tx, &id, &tags)?;
+        insert_tags(&tx, &id, &note.tags)?;
         if input.kind == NoteKind::Table {
-            let shared_tags = extract_table_tags(&content);
+            let shared_tags = extract_table_tags(&note.content);
             register_shared_tags(&tx, &shared_tags)?;
         }
         insert_links(&tx, &id, &initial_links)?;
@@ -183,32 +196,20 @@ pub fn create_note(
             char_count,
             &now,
         )?;
+        super::history::capture(&tx, &note)?;
         tx.commit()?;
     }
 
     let target = files::note_file_path(notes_dir, &id);
     let tmp = files::tmp_file_path(notes_dir, &id);
-    if let Err(err) = write_and_replace(&tmp, &target, &content) {
+    if let Err(err) = write_and_replace(&tmp, &target, &note.content) {
         let _ = std::fs::remove_file(&tmp);
         let _ = conn.execute("DELETE FROM notes WHERE id = ?1", params![id]);
         return Err(AppError::Io(err));
     }
     sync_changelog_file(conn, notes_dir, &id)?;
 
-    Ok(NoteDetail {
-        summary: NoteSummary {
-            id,
-            kind: input.kind,
-            title,
-            status: NoteStatus::Draft,
-            save_version: 1,
-            created_at: now.clone(),
-            updated_at: now,
-        },
-        content,
-        tags,
-        properties,
-    })
+    Ok(note)
 }
 
 /// 单次批量导入最大条数上限。
@@ -343,56 +344,9 @@ pub fn list_note_cards(
     Ok(out)
 }
 
-/// 删除笔记：删 DB 行（级联清理关联）→ 删正文与临时文件 → 清理其 pending 记录。
-///
-/// 画布联动（R2）：删除前先快照标题到引用它的画布项（`stale_title`）并将
-/// `note_id` 置 NULL——必须在 notes 行删除之前执行，行删除触发外键
-/// `ON DELETE SET NULL` 后就再也无法定位需要失效的画布项了。
-/// 画布上没有引用项时该调用是幂等空操作。
+/// 删除前在同一事务保存可恢复的正文、元数据、历史与画布引用。
 pub fn delete_note(conn: &mut Connection, notes_dir: &Path, id: &str) -> AppResult<()> {
-    require_valid_note_id(id)?;
-    let stale_title = match conn.query_row(
-        "SELECT title FROM notes WHERE id = ?1",
-        params![id],
-        |row| row.get::<_, String>(0),
-    ) {
-        Ok(title) => Some(title),
-        Err(rusqlite::Error::QueryReturnedNoRows) => None,
-        Err(err) => return Err(err.into()),
-    };
-    if let Some(title) = stale_title {
-        crate::canvas::service::mark_stale(conn, id, &title)?;
-    }
-    let changed = {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let changed = tx.execute("DELETE FROM notes WHERE id = ?1", params![id])?;
-        tx.commit()?;
-        changed
-    };
-    if changed == 0 {
-        return Err(AppError::NoteNotFound(id.to_string()));
-    }
-    let target = files::note_file_path(notes_dir, id);
-    if target.exists() {
-        std::fs::remove_file(&target)?;
-    }
-    let tmp = files::tmp_file_path(notes_dir, id);
-    if tmp.exists() {
-        std::fs::remove_file(&tmp)?;
-    }
-    let info_file = files::info_file_path(notes_dir, id);
-    if info_file.exists() {
-        std::fs::remove_file(&info_file)?;
-    }
-    let info_tmp = files::info_tmp_file_path(notes_dir, id);
-    if info_tmp.exists() {
-        std::fs::remove_file(&info_tmp)?;
-    }
-    conn.execute(
-        "DELETE FROM pending_file_operations WHERE note_id = ?1",
-        params![id],
-    )?;
-    Ok(())
+    super::history::move_to_trash(conn, notes_dir, id)
 }
 
 // ---------------------------------------------------------------------------
@@ -451,6 +405,8 @@ pub fn save_note(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(err) => return Err(AppError::Io(err)),
     };
+    // 旧库及同步导入的笔记可能没有历史正文，首次编辑时保留可验证的基线。
+    super::history::ensure_baseline(conn, notes_dir, &id, current_version)?;
     let old_tags = query_tags(conn, &id)?;
     let normalized_tags = normalize_tags(&input.tags);
     let (change_summary, change_detail, char_count) = if input.bump_version {
@@ -560,7 +516,7 @@ fn finish_save(
     files::replace_file(tmp, target)?;
     // 步骤 5：单事务提交元数据
     let saved_at = now_rfc3339();
-    commit_metadata_tx(conn, note_id, commit, new_version, &saved_at)?;
+    commit_metadata_tx(conn, notes_dir, note_id, commit, new_version, &saved_at)?;
     // 步骤 6：清理 pending 记录。删除失败不视为保存失败：元数据已提交，
     // 残留记录在下次启动恢复时幂等重放（版本值不变）。
     let _ = conn.execute(
@@ -581,6 +537,7 @@ fn finish_save(
 /// 的「多路径共用单一实现」原则）。
 pub(crate) fn commit_metadata_tx(
     conn: &mut Connection,
+    notes_dir: &Path,
     note_id: &str,
     commit: &SaveCommit,
     new_version: i64,
@@ -624,6 +581,11 @@ pub(crate) fn commit_metadata_tx(
             commit.char_count,
             updated_at,
         )?;
+        let snapshot = get_note(&tx, notes_dir, note_id)?;
+        if files::sha256_hex(snapshot.content.as_bytes()) != commit.content_hash {
+            return Err(AppError::Storage("生成版本快照时正文已变化，请检查待恢复记录".into()));
+        }
+        super::history::capture(&tx, &snapshot)?;
     }
     tx.commit()?;
     Ok(())
@@ -712,7 +674,7 @@ pub fn recover_pending_operations(
                 } else {
                     expected_version
                 };
-                match commit_metadata_tx(conn, &note_id, &meta, target_version, &now_rfc3339()) {
+                match commit_metadata_tx(conn, notes_dir, &note_id, &meta, target_version, &now_rfc3339()) {
                     Ok(()) => {
                         let _ = conn.execute(
                             "DELETE FROM pending_file_operations WHERE id = ?1",
@@ -796,7 +758,7 @@ fn write_and_replace(tmp: &Path, target: &Path, content: &str) -> std::io::Resul
 }
 
 /// note_tags 全量替换：先清后插，标签按名 upsert（INSERT OR IGNORE 后 SELECT）。
-fn insert_tags(tx: &Transaction, note_id: &str, tags: &[String]) -> AppResult<()> {
+pub(super) fn insert_tags(tx: &Transaction, note_id: &str, tags: &[String]) -> AppResult<()> {
     tx.execute("DELETE FROM note_tags WHERE note_id = ?1", params![note_id])?;
     for tag in tags {
         tx.execute(
@@ -816,7 +778,7 @@ fn insert_tags(tx: &Transaction, note_id: &str, tags: &[String]) -> AppResult<()
 }
 
 /// 仅向全局共享 `tags` 词表登记标签，不挂载到具体笔记的 `note_tags` 关联表。
-fn register_shared_tags(tx: &Transaction, tags: &[String]) -> AppResult<()> {
+pub(super) fn register_shared_tags(tx: &Transaction, tags: &[String]) -> AppResult<()> {
     for tag in tags {
         tx.execute(
             "INSERT OR IGNORE INTO tags (name) VALUES (?1)",
@@ -827,7 +789,7 @@ fn register_shared_tags(tx: &Transaction, tags: &[String]) -> AppResult<()> {
 }
 
 /// 提取表格 `tags` 列中的所有公用标签名（去重、规范化）。
-fn extract_table_tags(content: &str) -> Vec<String> {
+pub(super) fn extract_table_tags(content: &str) -> Vec<String> {
     let Ok(doc) = serde_json::from_str::<serde_json::Value>(content) else {
         return Vec::new();
     };
@@ -1032,7 +994,7 @@ pub fn delete_tag(conn: &Connection, name: &str) -> AppResult<i64> {
 
 /// note_links 全量替换：先清后插；只接受目标 uuid 已存在于库中的链接
 /// （目标删除后的旧链接记录不受 FK 约束，由里程碑2 展示失效链接）。
-fn insert_links(tx: &Transaction, note_id: &str, targets: &[String]) -> AppResult<()> {
+pub(super) fn insert_links(tx: &Transaction, note_id: &str, targets: &[String]) -> AppResult<()> {
     tx.execute(
         "DELETE FROM note_links WHERE source_id = ?1",
         params![note_id],
@@ -1054,7 +1016,7 @@ fn insert_links(tx: &Transaction, note_id: &str, targets: &[String]) -> AppResul
 }
 
 /// note_resource_links 全量替换：先清后插；只接受目标 uuid 已存在于 resources 表的链接。
-fn insert_resource_links(tx: &Transaction, note_id: &str, targets: &[String]) -> AppResult<()> {
+pub(super) fn insert_resource_links(tx: &Transaction, note_id: &str, targets: &[String]) -> AppResult<()> {
     tx.execute(
         "DELETE FROM note_resource_links WHERE source_id = ?1",
         params![note_id],
@@ -1831,7 +1793,7 @@ fn build_change_info(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn insert_revision(
+pub(super) fn insert_revision(
     tx: &Transaction,
     note_id: &str,
     version: i64,
@@ -1864,7 +1826,7 @@ fn insert_revision(
     Ok(())
 }
 
-fn query_revisions(conn: &Connection, note_id: &str) -> AppResult<Vec<NoteRevisionItem>> {
+pub(super) fn query_revisions(conn: &Connection, note_id: &str) -> AppResult<Vec<NoteRevisionItem>> {
     let mut stmt = conn.prepare(
         "SELECT version, summary, detail, title_snapshot, char_count, created_at \
          FROM note_revisions WHERE note_id = ?1 ORDER BY version DESC",
@@ -1933,7 +1895,7 @@ fn render_changelog_markdown(summary: &NoteSummary, revisions: &[NoteRevisionIte
 }
 
 /// 将笔记的 `note_revisions` 同步写入伴生文件 `notes/<uuid>.info.md`。
-fn sync_changelog_file(conn: &Connection, notes_dir: &Path, note_id: &str) -> AppResult<String> {
+pub(super) fn sync_changelog_file(conn: &Connection, notes_dir: &Path, note_id: &str) -> AppResult<String> {
     require_valid_note_id(note_id)?;
     let summary = query_summary(conn, Some(note_id))?
         .ok_or_else(|| AppError::NoteNotFound(note_id.to_string()))?;

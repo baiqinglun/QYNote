@@ -16,7 +16,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import { markAutoSavePending, registerExitFlush } from "../lib/autoSave";
+import { scheduleAutoSave, MAX_SAVE_MS, registerExitFlush } from "../lib/autoSave";
 import type { CanvasItem, CanvasUpsertItemPatch } from "../lib/types";
 
 /** 单画布项查询键（多画布：缓存与失效均按画布 id 分桶） */
@@ -116,7 +116,7 @@ export function useCanvas(canvasId: string) {
   const savedRef = useRef<Map<string, CanvasItem>>(new Map());
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const saveTimerRef = useRef<number | null>(null);
-  const savingRef = useRef(false);
+  const savingRef = useRef<Promise<void> | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   /** 当前挂载画布 id（事件回调 / 保存循环中读取，避免闭包旧态） */
@@ -221,46 +221,50 @@ export function useCanvas(canvasId: string) {
   // 防抖批量保存（批次显式绑定发起时的 canvasId，跨画布守卫见循环内两处校验）
   // ---------------------------------------------------------------------------
   const runSaveLoop = useCallback(async () => {
-    if (savingRef.current) {
-      return;
-    }
+    while (savingRef.current) await savingRef.current;
     const targetId = canvasIdRef.current;
-    savingRef.current = true;
-    setIsSaving(true);
-    try {
-      // 保存 → 服务端覆盖基准 → 期间若又有新改动则继续（上限防御）
-      for (let guard = 0; guard < 10; guard += 1) {
-        // 画布已切走：中止（补丁改由切换 effect 抓取落库，防止旧补丁错写新画布）
-        if (canvasIdRef.current !== targetId) {
-          break;
+    const saving = (async () => {
+      setIsSaving(true);
+      try {
+        // 保存 → 服务端覆盖基准 → 期间若又有新改动则继续（上限防御）
+        for (let guard = 0; guard < 10; guard += 1) {
+          // 画布已切走：中止（补丁改由切换 effect 抓取落库，防止旧补丁错写新画布）
+          if (canvasIdRef.current !== targetId) {
+            break;
+          }
+          const patches = buildUpsertPatches(itemsRef.current, savedRef.current);
+          if (patches.length === 0) {
+            break;
+          }
+          const serverItems = await api.canvasUpsertItems({
+            canvasId: targetId,
+            items: patches,
+          });
+          // await 期间切走：丢弃结果、不回写基准（否则旧画布基准会污染新画布 diff）
+          if (canvasIdRef.current !== targetId) {
+            break;
+          }
+          savedRef.current = new Map(serverItems.map((item) => [item.id, item]));
+          queryClient.setQueryData<CanvasItem[]>(canvasQueryKey(targetId), serverItems);
         }
-        const patches = buildUpsertPatches(itemsRef.current, savedRef.current);
-        if (patches.length === 0) {
-          break;
-        }
-        const serverItems = await api.canvasUpsertItems({
-          canvasId: targetId,
-          items: patches,
-        });
-        // await 期间切走：丢弃结果、不回写基准（否则旧画布基准会污染新画布 diff）
-        if (canvasIdRef.current !== targetId) {
-          break;
-        }
-        savedRef.current = new Map(serverItems.map((item) => [item.id, item]));
-        queryClient.setQueryData<CanvasItem[]>(canvasQueryKey(targetId), serverItems);
+        setSaveError(null);
+      } catch (err) {
+        setSaveError(err instanceof Error ? err.message : "保存画布布局失败");
+        throw err;
+      } finally {
+        setIsSaving(false);
       }
-      setSaveError(null);
-    } catch (err) {
-      setSaveError(err instanceof Error ? err.message : "保存画布布局失败");
+    })();
+    savingRef.current = saving;
+    try {
+      await saving;
     } finally {
-      savingRef.current = false;
-      setIsSaving(false);
+      if (savingRef.current === saving) savingRef.current = null;
     }
   }, [queryClient]);
 
   const scheduleSave = useCallback(() => {
-    // 退出保存模型：只挂起标记，不按 5 秒定时落盘；由卸载 flush / 窗口关闭 flush 统一写盘
-    markAutoSavePending(saveTimerRef);
+    scheduleAutoSave(saveTimerRef, () => flushRef.current());
   }, []);
 
   /** 立即保存（组件卸载 / section 切换时调用） */
@@ -277,10 +281,13 @@ export function useCanvas(canvasId: string) {
     flushRef.current = flush;
   }, [flush]);
 
-  // 退出保存：窗口关闭 / pagehide 时，有挂起改动才写盘
-  useEffect(() => registerExitFlush(() => {
-    if (saveTimerRef.current !== null) return flushRef.current();
-  }), []);
+  useEffect(() => {
+    const stop = registerExitFlush(() => flushRef.current());
+    const timer = window.setInterval(() => {
+      if (saveTimerRef.current !== null) void flushRef.current().catch(() => {});
+    }, MAX_SAVE_MS);
+    return () => { stop(); window.clearInterval(timer); };
+  }, []);
 
   // 卸载时 flush（section 切换即 CanvasView 卸载）
   useEffect(() => {
@@ -289,7 +296,7 @@ export function useCanvas(canvasId: string) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
-      void flushRef.current();
+      void flushRef.current().catch(() => {});
     };
   }, []);
 

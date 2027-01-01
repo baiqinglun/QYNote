@@ -3,7 +3,7 @@
 //! - 进度经 `sync://progress` 事件推送（负载 camelCase，参照 `ai://stream` 模式）；
 //! - 同一时刻仅允许一个同步（managed `SyncRunGuard` 原子标志，进行中再触发
 //!   返回 `InvalidInput`）；
-//! - 网络 IO 全程在 `LibraryState` 锁外；仅扫描与调和/基线写回短暂持锁；
+//! - 网络 IO 全程在 `LibraryState` 锁外；扫描、落盘与调和/基线写回短暂持锁；
 //! - 下载落盘走 `write_tmp_bytes_fsync + files::replace_file` 原子替换；
 //! - 任何阶段失败即中止：已落盘的合法变更保留（不回滚），本地基线与远端
 //!   清单都不写（下次重同步自然收敛），错误上抛；
@@ -148,6 +148,11 @@ pub fn try_begin_sync(guard: &SyncRunGuard) -> AppResult<SyncRunningGuard> {
 pub trait SyncLocalOps {
     /// 读取本地基线清单并扫描当前文件系统态。
     fn load_baseline_and_scan(&mut self) -> AppResult<(Manifest, Manifest)>;
+    /// 网络等待期间用户仍可编辑。只在校验本地内容并写入时持库锁。
+    fn with_library<T>(
+        &mut self,
+        operation: impl FnOnce(&mut rusqlite::Connection, &LibraryPaths) -> AppResult<T>,
+    ) -> AppResult<T>;
     /// 调和元数据 + 写本地基线 + 记录上次同步报告（同一锁窗口内完成）。
     fn finalize(
         &mut self,
@@ -173,11 +178,31 @@ fn lock_library(
 /// 生产实现：每次方法调用各自短暂持锁，跨 await 不持有。
 struct AppLocalOps<'a> {
     state: &'a LibraryState,
+    root: &'a Path,
+}
+
+impl AppLocalOps<'_> {
+    fn lock_current(&self) -> AppResult<std::sync::MutexGuard<'_, crate::storage::library::LibraryRuntime>> {
+        let runtime = lock_library(self.state)?;
+        if runtime.paths.root != self.root {
+            return Err(AppError::Storage("同步期间已切换笔记库，请重试".into()));
+        }
+        Ok(runtime)
+    }
 }
 
 impl SyncLocalOps for AppLocalOps<'_> {
+    fn with_library<T>(
+        &mut self,
+        operation: impl FnOnce(&mut rusqlite::Connection, &LibraryPaths) -> AppResult<T>,
+    ) -> AppResult<T> {
+        let mut runtime = self.lock_current()?;
+        let runtime = &mut *runtime;
+        operation(&mut runtime.conn, &runtime.paths)
+    }
+
     fn load_baseline_and_scan(&mut self) -> AppResult<(Manifest, Manifest)> {
-        let runtime = lock_library(self.state)?;
+        let runtime = self.lock_current()?;
         let baseline = load_local_manifest(&local_manifest_path(&runtime.paths))?;
         let scan = scan_local(&runtime.paths, &runtime.conn)?;
         Ok((baseline, scan))
@@ -189,7 +214,7 @@ impl SyncLocalOps for AppLocalOps<'_> {
         reconcile_entries: &[ManifestEntry],
         report: &SyncReport,
     ) -> AppResult<ReconcileReport> {
-        let mut runtime = lock_library(self.state)?;
+        let mut runtime = self.lock_current()?;
         let resources_dir = runtime.paths.resources_dir.clone();
         let reconcile_report =
             reconcile::reconcile(&mut runtime.conn, reconcile_entries, &resources_dir)?;
@@ -236,6 +261,41 @@ fn local_abs_path(root: &Path, rel_path: &str) -> PathBuf {
     root.join(rel_path.replace('/', std::path::MAIN_SEPARATOR_STR))
 }
 
+/// 检查和写入必须在同一个锁窗口内，避免同步覆盖扫描后刚保存的本地编辑。
+fn apply_local_change(
+    conn: &mut rusqlite::Connection,
+    paths: &LibraryPaths,
+    path: &str,
+    expected_hash: Option<&str>,
+    bytes: Option<&[u8]>,
+) -> AppResult<()> {
+    validate_sync_path(path)?;
+    let abs = local_abs_path(&paths.root, path);
+    if abs.is_symlink() || (path.starts_with("drawio/") && paths.drawio_dir.is_symlink()) {
+        return Err(AppError::Storage(format!("同步路径不能是符号链接: {path}")));
+    }
+    if files::file_hash_hex(&abs)?.as_deref() != expected_hash {
+        return Err(AppError::Storage(format!("同步期间文件已更改，请重试: {path}")));
+    }
+    if let Some(data) = bytes {
+        return write_local_file(&abs, data);
+    }
+
+    // 云端墓碑也通过本地笔记删除协议，保留正文和版本。无 DB 行的文件按普通文件处理。
+    if let Some(id) = path.strip_prefix("notes/").and_then(|name| name.strip_suffix(".md"))
+        .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+    {
+        match crate::notes::service::delete_note(conn, &paths.notes_dir, id) {
+            Err(AppError::NoteNotFound(_)) => {}
+            result => return result,
+        }
+    }
+    match std::fs::remove_file(&abs) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
+        _ => Ok(()),
+    }
+}
+
 /// 同步核心：阶段序列 对比 → 上传 → 下载 → 调和 → 完成。
 ///
 /// `root` 为库根目录（本地文件读写都以其为基准）；生产调用方在锁内取得
@@ -273,6 +333,9 @@ pub async fn run_sync_core<S: S3Ops, L: SyncLocalOps>(
     progress("compare", "正在对比本地与云端变更…".to_string(), None);
     let (baseline, scan) = local.load_baseline_and_scan()?;
     let remote = fetch_remote_manifest(config, client).await?;
+    let local_hashes: std::collections::HashMap<_, _> = scan.entries.iter()
+        .map(|entry| (entry.path.as_str(), entry.sha256.as_str()))
+        .collect();
     let now_ms = chrono::Utc::now().timestamp_millis();
     // 排除整条路径，避免把未参与同步的文件误判为删除。
     let mut excluded: HashSet<String> = scan
@@ -382,23 +445,24 @@ pub async fn run_sync_core<S: S3Ops, L: SyncLocalOps>(
     );
     // 远端内容的冲突副本必须先于本端上传处理：本端一旦 PUT 原路径对象，
     // 远端败者内容就被覆盖、再也取不到（内容不丢的关键次序）。
-    for conflict in &plan.conflicts {
-        let Some(copy) = &conflict.copy else {
-            continue;
-        };
-        if copy.source != CopySource::RemoteContent {
-            continue;
-        }
+    let copies = plan.conflicts.iter()
+        .filter_map(|conflict| conflict.copy.as_ref().map(|copy| (&conflict.path, copy)))
+        .chain(plan.companions.iter().map(|(path, copy)| (path, copy)));
+    for (original, copy) in copies {
+        validate_sync_path(original)?;
         validate_sync_path(&copy.path)?;
-        let bytes = client
-            .get_object(&object_key(config, &conflict.path))
-            .await?
-            .ok_or_else(|| AppError::Storage(format!("远端对象缺失: {}", conflict.path)))?;
-        write_local_file(&local_abs_path(root, &copy.path), &bytes)?;
-        // 副本对象回传云端，使其他设备也能拿到败者内容
-        client
-            .put_object(&object_key(config, &copy.path), &bytes)
-            .await?;
+        let bytes = match copy.source {
+            CopySource::RemoteContent => client.get_object(&object_key(config, original))
+                .await?.ok_or_else(|| AppError::Storage(format!("远端对象缺失: {original}")))?,
+            CopySource::LocalFile => std::fs::read(local_abs_path(root, original))?,
+        };
+        if files::sha256_hex(&bytes) != copy.entry.sha256 {
+            return Err(AppError::Storage(format!("冲突副本与清单不一致: {original}")));
+        }
+        local.with_library(|conn, paths| {
+            apply_local_change(conn, paths, &copy.path, None, Some(&bytes))
+        })?;
+        client.put_object(&object_key(config, &copy.path), &bytes).await?;
     }
     for upload in &plan.uploads {
         validate_sync_path(&upload.path)?;
@@ -419,38 +483,6 @@ pub async fn run_sync_core<S: S3Ops, L: SyncLocalOps>(
             .put_object(&object_key(config, &upload.path), &bytes)
             .await?;
     }
-    for conflict in &plan.conflicts {
-        let Some(copy) = &conflict.copy else {
-            continue;
-        };
-        if copy.source != CopySource::LocalFile {
-            continue;
-        }
-        let from = local_abs_path(root, &conflict.path);
-        let to = local_abs_path(root, &copy.path);
-        if to.exists() {
-            return Err(AppError::Storage(format!(
-                "冲突副本路径已存在: {}",
-                copy.path
-            )));
-        }
-        std::fs::rename(&from, &to).map_err(|err| {
-            AppError::Io(std::io::Error::new(
-                err.kind(),
-                format!("冲突副本改名失败: {} → {}", conflict.path, copy.path),
-            ))
-        })?;
-        let bytes = std::fs::read(&to).map_err(|err| {
-            AppError::Io(std::io::Error::new(
-                err.kind(),
-                format!("读取冲突副本失败: {}", copy.path),
-            ))
-        })?;
-        client
-            .put_object(&object_key(config, &copy.path), &bytes)
-            .await?;
-    }
-
     // ---- 阶段 3：下载（远端变更 + 远端内容的冲突副本）与删除 ----
     progress(
         "download",
@@ -474,16 +506,15 @@ pub async fn run_sync_core<S: S3Ops, L: SyncLocalOps>(
                 download.path
             )));
         }
-        write_local_file(&local_abs_path(root, &download.path), &bytes)?;
+        local.with_library(|conn, paths| {
+            apply_local_change(conn, paths, &download.path,
+                local_hashes.get(download.path.as_str()).copied(), Some(&bytes))
+        })?;
     }
     for path in &plan.local_deletes {
-        validate_sync_path(path)?;
-        let abs = local_abs_path(root, path);
-        if let Err(err) = std::fs::remove_file(&abs) {
-            if err.kind() != std::io::ErrorKind::NotFound {
-                return Err(AppError::Io(err));
-            }
-        }
+        local.with_library(|conn, paths| {
+            apply_local_change(conn, paths, path, local_hashes.get(path.as_str()).copied(), None)
+        })?;
     }
     for path in &plan.remote_deletes {
         validate_sync_path(path)?;
@@ -609,6 +640,7 @@ async fn run_sync_worker<S: S3Ops>(
     };
     let mut ops = AppLocalOps {
         state: state.inner(),
+        root: &paths.root,
     };
     let emitter = app.clone();
     let completed = std::sync::Mutex::new(None);
@@ -850,6 +882,13 @@ mod tests {
     }
 
     impl SyncLocalOps for TestLocalOps<'_> {
+        fn with_library<T>(
+            &mut self,
+            operation: impl FnOnce(&mut rusqlite::Connection, &LibraryPaths) -> AppResult<T>,
+        ) -> AppResult<T> {
+            operation(self.conn, self.paths)
+        }
+
         fn load_baseline_and_scan(&mut self) -> AppResult<(Manifest, Manifest)> {
             let baseline = load_local_manifest(&local_manifest_path(self.paths))?;
             let scan = scan_local(self.paths, self.conn)?;
@@ -1517,6 +1556,69 @@ mod tests {
             std::fs::read(env.paths.notes_dir.join(format!("{ID_2}.md"))).unwrap(),
             body2.as_bytes().to_vec()
         );
+    }
+
+    #[test]
+    fn drawio_sync_pairs_xml_and_metadata_including_conflicts() {
+        const DOC: &str = "drawio/模型.drawio";
+        const META: &str = "drawio/模型.drawio.meta.json";
+        let cfg = config();
+        let mut a = setup_env();
+        std::fs::create_dir_all(&a.paths.drawio_dir).unwrap();
+        std::fs::write(a.paths.root.join(DOC), "<v1/>").unwrap();
+        std::fs::write(a.paths.root.join(META), "{}").unwrap();
+        std::fs::write(a.paths.drawio_dir.join("杂项.json"), "{}").unwrap();
+        std::fs::write(a.paths.drawio_dir.join("模型.drawio.tmp"), "x").unwrap();
+        assert_eq!(run(&mut a, &cfg).unwrap().uploads, [DOC, META]);
+        let mut b = setup_env();
+        std::mem::swap(&mut a.s3, &mut b.s3);
+        assert_eq!(run(&mut b, &cfg).unwrap().downloads, [DOC, META]);
+        assert_eq!(std::fs::read_to_string(b.paths.root.join(META)).unwrap(), "{}");
+
+        for modify_xml in [true, false] {
+            if modify_xml {
+                std::fs::write(a.paths.root.join(DOC), "<a/>").unwrap();
+                std::fs::write(b.paths.root.join(DOC), "<b/>").unwrap();
+            }
+            let local = format!(r#"{{"tags":["a{modify_xml}"]}}"#);
+            let remote = format!(r#"{{"tags":["b{modify_xml}"]}}"#);
+            std::fs::write(a.paths.root.join(META), &local).unwrap();
+            std::fs::write(b.paths.root.join(META), &remote).unwrap();
+            run(&mut b, &cfg).unwrap();
+            std::mem::swap(&mut a.s3, &mut b.s3);
+            let report = run(&mut a, &cfg).unwrap();
+            let sidecar = report.conflicts.iter().find(|item| item.path == META)
+                .unwrap().copy_path.as_ref().unwrap();
+            let copy = sidecar.strip_suffix(".meta.json").unwrap();
+            assert!(copy.starts_with("drawio/conflict-") && copy.ends_with(".drawio"));
+            assert_eq!(a.s3.get(copy).unwrap(), if modify_xml { b"<b/>" } else { b"<a/>" });
+            assert_eq!(a.s3.get(sidecar).unwrap(), remote.as_bytes());
+            assert_eq!(std::fs::read_to_string(a.paths.root.join(META)).unwrap(), local);
+            assert!(run(&mut a, &cfg).unwrap().conflicts.is_empty());
+            std::mem::swap(&mut a.s3, &mut b.s3);
+            run(&mut b, &cfg).unwrap();
+        }
+        std::fs::remove_file(b.paths.root.join(DOC)).unwrap();
+        std::fs::remove_file(b.paths.root.join(META)).unwrap();
+        run(&mut b, &cfg).unwrap();
+        std::mem::swap(&mut a.s3, &mut b.s3);
+        run(&mut a, &cfg).unwrap();
+        assert!(!a.paths.root.join(DOC).exists());
+        assert!(!a.paths.root.join(META).exists());
+    }
+
+    #[test]
+    fn sync_rejects_download_and_delete_after_local_edit() {
+        let mut env = setup_env();
+        let note = create_card(&mut env, "扫描后编辑", "new");
+        let path = format!("notes/{}.md", note.summary.id);
+        for bytes in [Some(b"remote".as_slice()), None] {
+            let result = apply_local_change(
+                &mut env.conn, &env.paths, &path, Some(&files::sha256_hex(b"old")), bytes
+            );
+            assert!(result.is_err());
+            assert_eq!(std::fs::read(env.paths.root.join(&path)).unwrap(), b"new");
+        }
     }
 
     // ---- 全流程 6：流程图文档（自包含，meta=None）同步回归 ----

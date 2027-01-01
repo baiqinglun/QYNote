@@ -432,7 +432,7 @@ export function NoteGridView({
           if (entry.entryType === "note") {
             const detail = await api.getNote(id);
             const tags = operation === "addTag" ? [...new Set([...detail.tags, tag])] : operation === "removeTag" ? detail.tags.filter((t) => t !== tag) : detail.tags;
-            await api.saveNote({ id, baseVersion: detail.saveVersion, title: detail.title, kind: detail.kind, content: detail.content, status: status ?? detail.status, tags, properties: detail.properties, bumpVersion: false });
+            await api.saveNote({ id, baseVersion: detail.saveVersion, baseRevision: detail.revision, title: detail.title, kind: detail.kind, content: detail.content, status: status ?? detail.status, tags, properties: detail.properties, bumpVersion: false });
           } else {
             const tags = operation === "addTag" ? [...new Set([...entry.filterable.tags, tag])] : operation === "removeTag" ? entry.filterable.tags.filter((t) => t !== tag) : undefined;
             const patch = { status, tags };
@@ -1130,7 +1130,7 @@ export function NoteGridView({
           </>
         )}
       </div>
-      <ConfirmDialog isOpen={deleteSnapshot !== null} title={`删除 ${deleteSnapshot?.length ?? 0} 项筛选结果？`} description="将永久删除这些内容及其关联的画布项目。至少保留一张画布；无法删除的项目会显示原因。" isLoading={bulkBusy} onClose={() => setDeleteSnapshot(null)} actions={[{ label: "取消", variant: "secondary", onClick: () => setDeleteSnapshot(null) }, { label: "确认删除", variant: "danger", onClick: () => { if (deleteSnapshot) void runBulk("delete", deleteSnapshot); } }]} />
+      <ConfirmDialog isOpen={deleteSnapshot !== null} title={`删除 ${deleteSnapshot?.length ?? 0} 项筛选结果？`} description={`其中 ${deleteSnapshot?.filter(entry => entry.entryType === "note").length ?? 0} 条笔记或表格将进入回收站，保留 30 天。引用将失效。其他类型会永久删除，无法从回收站恢复。至少保留一张画布。`} isLoading={bulkBusy} onClose={() => setDeleteSnapshot(null)} actions={[{ label: "取消", variant: "secondary", onClick: () => setDeleteSnapshot(null) }, { label: "确认删除", variant: "danger", onClick: () => { if (deleteSnapshot) void runBulk("delete", deleteSnapshot); } }]} />
     </div>
   );
 }

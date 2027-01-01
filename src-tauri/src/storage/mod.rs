@@ -3,6 +3,7 @@
 //! `knowledge`（AI 检索/模型接口）与 `jobs`（任务队列）为后续里程碑占位，
 //! 见 ARCHITECTURE.md §2 的分层划分。
 
+pub mod backup;
 pub mod db;
 pub mod files;
 pub mod library;

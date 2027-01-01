@@ -5,7 +5,7 @@ use std::path::Path;
 use rusqlite::Connection;
 
 use super::schema::{
-    SCHEMA_V1, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16,
+    SCHEMA_V1, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17,
     SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9,
 };
 use crate::error::AppResult;
@@ -52,6 +52,7 @@ fn migrations() -> &'static [(i64, &'static str)] {
         (14, SCHEMA_V14),
         (15, SCHEMA_V15),
         (16, SCHEMA_V16),
+        (17, SCHEMA_V17),
     ]
 }
 
@@ -77,7 +78,7 @@ mod tests {
         let version: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 16);
+        assert_eq!(version, 17);
 
         let table_count: i64 = conn
             .query_row(
@@ -86,12 +87,12 @@ mod tests {
                  'saved_views','pending_file_operations','resources','note_revisions','schema_version',\
                  'app_settings','canvas_items','canvases','canvas_strokes',\
                  'pipelines','pipeline_runs','note_resource_links',\
-                 'trigger_schedules','trigger_runs')",
+                 'trigger_schedules','trigger_runs','note_trash','note_snapshots')",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(table_count, 20);
+        assert_eq!(table_count, 22);
     }
 
     #[test]
@@ -113,7 +114,7 @@ mod tests {
         let v_latest: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v_latest, 16);
+        assert_eq!(v_latest, 17);
 
         let resources_exists: bool = conn
             .query_row(
@@ -269,7 +270,7 @@ mod tests {
         let ver: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 16);
+        assert_eq!(ver, 17);
 
         // 允许插入同级 table 类型，同时拒绝非法类型
         conn.execute(
@@ -364,7 +365,7 @@ mod tests {
         let ver: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 16);
+        assert_eq!(ver, 17);
 
         // 默认画布存在，名为「画布」，id 与常量一致（校验脚本字面量未漂移）
         let (default_id, default_name): (String, String) = conn
@@ -482,7 +483,7 @@ mod tests {
         let ver: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 16);
+        assert_eq!(ver, 17);
 
         // 表与索引存在
         let table_exists: bool = conn
@@ -621,7 +622,7 @@ mod tests {
         let ver: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 16);
+        assert_eq!(ver, 17);
 
         // 两表与索引存在
         for name in ["pipelines", "pipeline_runs"] {
@@ -746,7 +747,7 @@ mod tests {
         let ver: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 16);
+        assert_eq!(ver, 17);
 
         let tags_json: String = conn
             .query_row("SELECT tags_json FROM resources WHERE id = 'r1'", [], |r| {
@@ -803,7 +804,7 @@ mod tests {
         let ver: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 16);
+        assert_eq!(ver, 17);
 
         let props_json: String = conn
             .query_row(
@@ -843,7 +844,7 @@ mod tests {
         let ver: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 16);
+        assert_eq!(ver, 17);
 
         // 旧行 url 默认空串
         let url: String = conn
@@ -907,7 +908,7 @@ mod tests {
         let ver: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 16);
+        assert_eq!(ver, 17);
 
         let category_of = |id: &str| -> String {
             conn.query_row(
@@ -968,7 +969,7 @@ mod tests {
         let ver: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 16);
+        assert_eq!(ver, 17);
 
         // 两表与索引存在
         for name in ["trigger_schedules", "trigger_runs"] {

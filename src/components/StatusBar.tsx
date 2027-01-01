@@ -23,7 +23,7 @@ export function StatusBar({
 }: StatusBarProps): JSX.Element {
   const isError = status?.level === "error";
   const isOk = !isDirty && status?.level === "ok";
-  const showDirty = isDirty && !autoSaveEnabled;
+  const showDirty = isDirty;
 
   const barTone = isError
     ? "border-danger/30 bg-danger-soft text-danger"
@@ -50,19 +50,19 @@ export function StatusBar({
         ) : showDirty ? (
           <>
             <span className="h-1.5 w-1.5 rounded-full bg-warning" aria-hidden="true" />
-            <span>有未保存更改</span>
+            <span>{autoSaveEnabled ? "等待自动保存" : "有未保存更改"}</span>
           </>
         ) : isOk ? (
           <>
             <CheckIcon size={13} />
             <span>{status?.text}</span>
           </>
-        ) : !autoSaveEnabled ? (
+        ) : (
           <>
             <CheckIcon size={13} className="opacity-70" />
             <span>已保存至本地库</span>
           </>
-        ) : null}
+        )}
       </div>
 
       {/* 字数 / 行数 / 版本合并为一段，完整信息见 hover title */}

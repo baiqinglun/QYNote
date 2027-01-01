@@ -46,7 +46,8 @@ const MAX_WEB_URL_BYTES: usize = 2048;
 /// 校验网页资源地址：trim 后必须为 `http://` 或 `https://` 前缀、无空白字符、长度 ≤ 2048，
 /// 返回 trim 后的 URL。
 fn require_valid_http_url(raw: &str) -> AppResult<String> {
-    let url = raw.trim();
+    // 仅允许首尾普通空格；换行/制表符等控制空白一律拒绝。
+    let url = raw.trim_matches(' ');
     if url.is_empty() {
         return Err(AppError::InvalidInput("网址不能为空".to_string()));
     }
@@ -76,37 +77,42 @@ const MAX_WEB_TITLE_CHARS: usize = 200;
 /// 从网页 HTML 中提取标题（纯函数）：`<title>` 优先，回退 `og:title` meta；
 /// 基础实体解码、连续空白折叠、trim 后截断 200 字符；无标题返回 `None`。
 pub fn extract_html_title(html: &str) -> Option<String> {
+    let clean = |raw: &str| -> Option<String> {
+        let decoded = decode_html_entities(raw);
+        let collapsed = collapse_whitespace(&decoded);
+        let trimmed = collapsed.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.chars().take(MAX_WEB_TITLE_CHARS).collect())
+        }
+    };
     let title_re = Regex::new(r"(?is)<title[^>]*>(.*?)</title>").ok()?;
-    let raw = title_re
+    let from_title = title_re
+        .captures(html)
+        .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()))
+        .and_then(|raw| clean(&raw));
+    if from_title.is_some() {
+        return from_title;
+    }
+    // 无 title 或 title 为空白时回退 og:title；content 与 property 顺序都兼容。
+    let og_property_first = Regex::new(
+        r#"(?is)<meta\s[^>]*property\s*=\s*["']og:title["'][^>]*content\s*=\s*["']([^"']*)["']"#,
+    )
+    .ok()?;
+    let og_content_first = Regex::new(
+        r#"(?is)<meta\s[^>]*content\s*=\s*["']([^"']*)["'][^>]*property\s*=\s*["']og:title["']"#,
+    )
+    .ok()?;
+    let og = og_property_first
         .captures(html)
         .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()))
         .or_else(|| {
-            // og:title：content 与 property 属性顺序都兼容
-            let og_property_first = Regex::new(
-                r#"(?is)<meta\s[^>]*property\s*=\s*["']og:title["'][^>]*content\s*=\s*["']([^"']*)["']"#,
-            )
-            .ok()?;
-            let og_content_first = Regex::new(
-                r#"(?is)<meta\s[^>]*content\s*=\s*["']([^"']*)["'][^>]*property\s*=\s*["']og:title["']"#,
-            )
-            .ok()?;
-            og_property_first
+            og_content_first
                 .captures(html)
                 .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()))
-                .or_else(|| {
-                    og_content_first
-                        .captures(html)
-                        .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()))
-                })
         })?;
-
-    let decoded = decode_html_entities(&raw);
-    let collapsed = collapse_whitespace(&decoded);
-    let trimmed = collapsed.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    Some(trimmed.chars().take(MAX_WEB_TITLE_CHARS).collect())
+    clean(&og)
 }
 
 /// 基础 HTML 实体解码：`&#NNN;` 数字实体与 `&amp; &lt; &gt; &quot; &#39; &nbsp;`；

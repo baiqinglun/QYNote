@@ -741,6 +741,21 @@ mod tests {
             )
             .unwrap()
         };
+        // description 为空时省略空段（仅标题行 + URL 行）
+        let bare = {
+            let mut conn = env.lock_conn();
+            resources_service::add_web_resource(
+                &mut conn,
+                &env.resources_dir,
+                AddWebResourceInput {
+                    title: "无备注网页".to_string(),
+                    url: "https://example.com".to_string(),
+                    description: None,
+                    tags: vec![],
+                },
+            )
+            .unwrap()
+        };
 
         env.with_deps(|deps| {
             // web 行 → 标题 + URL + 备注文本（不读文件路径、不报错）
@@ -757,21 +772,6 @@ mod tests {
             assert!(text.contains("https://doc.rust-lang.org/book/"), "{text:?}");
             assert!(text.contains("入门教程"), "备注段: {text:?}");
 
-            // description 为空时省略空段（仅标题行 + URL 行）
-            let bare = {
-                let mut conn = env.lock_conn();
-                resources_service::add_web_resource(
-                    &mut conn,
-                    &env.resources_dir,
-                    AddWebResourceInput {
-                        title: "无备注网页".to_string(),
-                        url: "https://example.com".to_string(),
-                        description: None,
-                        tags: vec![],
-                    },
-                )
-                .unwrap()
-            };
             let result = call_tool(
                 "read_resource_text",
                 &json!({ "resource_id": bare.id }),
@@ -785,9 +785,15 @@ mod tests {
 
             // list_resources 天然兼容：web 分类过滤与输出
             let result = call_tool("list_resources", &json!({ "category": "web" }), deps).unwrap();
-            assert_eq!(result["total"], 1);
-            assert_eq!(result["results"][0]["category"], "web");
-            assert_eq!(result["results"][0]["name"], "Rust Book");
+            assert_eq!(result["total"], 2);
+            let results = result["results"].as_array().unwrap();
+            assert!(results.iter().all(|item| item["category"] == "web"));
+            let names: Vec<&str> = results
+                .iter()
+                .filter_map(|item| item["name"].as_str())
+                .collect();
+            assert!(names.contains(&"Rust Book"), "网页标题应作为名称: {names:?}");
+            assert!(names.contains(&"无备注网页"), "网页标题应作为名称: {names:?}");
         });
     }
 

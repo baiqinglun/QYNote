@@ -120,8 +120,7 @@ export function DrawIOView({
       ? editorFlushRef.current()
       : Promise.resolve()
     )
-      .catch(() => {})
-      .then(() => onBackToList());
+      .then(() => onBackToList()).catch(() => {});
   }, [onBackToList]);
 
   return (

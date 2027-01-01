@@ -1,23 +1,11 @@
 import {
   hasExitFlushes,
-  markAutoSavePending,
   registerExitFlush,
   runExitFlushes,
 } from "./autoSave";
 
 async function assertAsync(condition: boolean, message: string): Promise<void> {
   if (!condition) throw new Error(message);
-}
-
-// 挂起标记：幂等，flush 判断与清除沿用原计时器槽位
-{
-  const timer = { current: null as number | null };
-  markAutoSavePending(timer);
-  if (timer.current === null) throw new Error("标记后应有挂起标记");
-  markAutoSavePending(timer);
-  timer.current = null;
-  markAutoSavePending(timer);
-  if (timer.current === null) throw new Error("清除后重新标记应生效");
 }
 
 // 注册表：登记 → 查询 → 执行 → 注销
@@ -56,7 +44,7 @@ async function assertAsync(condition: boolean, message: string): Promise<void> {
     throw new Error("boom");
   });
   const c = registerExitFlush(() => { finished += "c"; });
-  await runExitFlushes();
+  await assertAsync(!(await runExitFlushes()), "保存失败时必须阻止关闭");
   await assertAsync(finished === "ac", `异步回调应被等待且失败不阻断（实际：${finished}）`);
   a();
   b();

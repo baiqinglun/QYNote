@@ -22,6 +22,7 @@ export function useSaveNote(): UseMutationResult<SaveResult, Error, SaveInput> {
         content: variables.content,
         tags: variables.tags ?? current.tags,
         properties: variables.properties ?? current.properties,
+        revision: result.revision,
         saveVersion: result.saveVersion,
         updatedAt: result.savedAt,
       } : current);
@@ -52,6 +53,7 @@ export function useToggleNoteStatus(): UseMutationResult<
       return api.saveNote({
         id: detail.id,
         baseVersion: detail.saveVersion,
+        baseRevision: detail.revision,
         title: detail.title,
         kind: detail.kind,
         status: nextStatus,

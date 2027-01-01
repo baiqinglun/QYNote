@@ -12,6 +12,7 @@ import {
   type CSSProperties,
 } from "react";
 import { useDeleteNote, useSaveNote, useScrollProgress, useTags, useTagStyle } from "../hooks";
+import { api } from "../lib/api";
 import { KIND_LABELS, RESOURCE_CATEGORY_LABELS, STATUS_LABELS } from "../lib/constants";
 import {
   areStringArraysEqual,
@@ -77,7 +78,7 @@ import {
   XIcon,
 } from "./Icons";
 import type { NoteEditorProps } from "./NoteEditor";
-import { useAutoSave, useAutoSaveEnabled } from "../hooks/useAutoSave";
+import { getPendingRestore, useAutoSave, useAutoSaveEnabled } from "../hooks/useAutoSave";
 import { matchesShortcut } from "../hooks/useShortcuts";
 import { NoteInspectorPanel } from "./NoteInspectorPanel";
 import { SaveTemplateDialog } from "./SaveTemplateDialog";
@@ -232,12 +233,14 @@ export function TableEditor({
   onDeleted,
 }: NoteEditorProps): JSX.Element {
   const autoSaveEnabled = useAutoSaveEnabled();
-  const [title, setTitle] = useState(note.title);
-  const [noteStatus, setNoteStatus] = useState<NoteStatus>(note.status);
-  const [tags, setTags] = useState<string[]>(note.tags);
-  const [properties, setProperties] = useState(note.properties ?? []);
+  // 恢复会话只读取一次：若从本地草稿恢复，首屏即为草稿内容且视为未保存。
+  const restored = getPendingRestore(note.id);
+  const [title, setTitle] = useState(restored?.title ?? note.title);
+  const [noteStatus, setNoteStatus] = useState<NoteStatus>(restored?.status ?? note.status);
+  const [tags, setTags] = useState<string[]>(restored?.tags ?? note.tags);
+  const [properties, setProperties] = useState(restored?.properties ?? note.properties ?? []);
   const [tagDraft, setTagDraft] = useState("");
-  const [doc, setDoc] = useState<TableDocument>(() => parseTableDocument(note.content));
+  const [doc, setDoc] = useState<TableDocument>(() => parseTableDocument(restored?.content ?? note.content));
   const [savingMode, setSavingMode] = useState<"plain" | "version" | null>(null);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [showSaveTemplate, setShowSaveTemplate] = useState(false);
@@ -445,6 +448,7 @@ export function TableEditor({
     );
   }, [title, noteStatus, serializedDoc, normalizedInitialContent, mergedTags, properties, note]);
 
+  const baseRevision = useRef(note.revision);
   const previousNoteRef = useRef(note);
   useEffect(() => {
     const previous = previousNoteRef.current;
@@ -454,7 +458,8 @@ export function TableEditor({
       serializedDoc === serializeTableDocument(parseTableDocument(previous.content)) &&
       areStringArraysEqual(mergedTags, previous.tags) &&
       JSON.stringify(properties) === JSON.stringify(previous.properties ?? []);
-    if (wasClean) {
+    if (wasClean || !isDirty) {
+      baseRevision.current = note.revision;
       setTitle(note.title);
       setNoteStatus(note.status);
       setDoc(parseTableDocument(note.content));
@@ -496,12 +501,16 @@ export function TableEditor({
     };
   }, [popover]);
 
-  const handleSave = useCallback(
+  const performSave = useCallback(
     async (bumpVersion: boolean, automatic = false): Promise<boolean> => {
       if (saveMutation.isPending) {
         return false;
       }
       const trimmedTitle = title.trim();
+      if (properties.some((property) => !property.key.trim())) {
+        onStatus({ level: "error", text: "请填写属性名称后再保存。" });
+        return false;
+      }
       if (trimmedTitle === "") {
         onStatus({ level: "error", text: "标题不能为空，请填写标题后再保存。" });
         return false;
@@ -510,7 +519,7 @@ export function TableEditor({
       onStatus(null);
       setSavingMode(bumpVersion ? "version" : "plain");
       const nextTags = normalizeTags([...tags, ...parseTags(tagDraft)]);
-      if (tagDraft !== "") {
+      if (!automatic && tagDraft !== "") {
         setTags(nextTags);
         setTagDraft("");
       }
@@ -519,6 +528,7 @@ export function TableEditor({
         const result = await saveMutation.mutateAsync({
           id: note.id,
           baseVersion: note.saveVersion,
+          baseRevision: baseRevision.current,
           title: trimmedTitle,
           kind: "table",
           status: noteStatus,
@@ -528,10 +538,13 @@ export function TableEditor({
           changeSummary: bumpVersion ? changeSummary.trim() || undefined : undefined,
           bumpVersion,
         });
+        baseRevision.current = result.revision;
         if (bumpVersion) {
           onChangeSummaryChange("");
           onStatus({ level: "ok", text: `已保存并更新至 v${result.saveVersion}` });
-        } else if (!automatic) {
+        } else if (automatic) {
+          onStatus({ level: "ok", text: "已自动保存" });
+        } else {
           onStatus({ level: "ok", text: `已保存（版本保持 v${result.saveVersion}）` });
         }
         return true;
@@ -566,6 +579,20 @@ export function TableEditor({
     ],
   );
 
+  const handleRestoreVersion = useCallback(async (version: number) => {
+    const snapshot = await api.getNoteSnapshot(note.id, version);
+    setTitle(snapshot.title);
+    setTags(snapshot.tags);
+    setProperties(snapshot.properties ?? []);
+    setDoc(parseTableDocument(snapshot.content));
+    setTagDraft("");
+    onStatus({ level: "ok", text: `已载入 v${version} 的内容，保存后写入当前表格` });
+  }, [note.id, onStatus]);
+
+  const handleSave = useAutoSave(note, isDirty, {
+    title, status: noteStatus, content: serializedDoc, tags: mergedTags, properties,
+  }, performSave, onStatus);
+
   useEffect(() => {
     saveHandleRef.current = () => handleSave(false);
     return () => {
@@ -573,10 +600,8 @@ export function TableEditor({
     };
   }, [handleSave, saveHandleRef]);
 
-  useAutoSave(isDirty && title.trim() !== "" && properties.every((property) => property.key.trim() !== ""), saveMutation.isPending,
-    JSON.stringify([title, noteStatus, serializedDoc, mergedTags, properties]), () => handleSave(false, true));
-
-  const handleConfirmDelete = () => {
+  const handleConfirmDelete = async () => {
+    if (isDirty && !(await handleSave(false))) { setShowDeleteDialog(false); return; }
     deleteMutation.mutate(note.id, {
       onSuccess: () => {
         setShowDeleteDialog(false);
@@ -1298,6 +1323,7 @@ export function TableEditor({
         onNavigateResource(id);
       }}
       onOpenLinkPicker={() => {}}
+      onRestoreVersion={handleRestoreVersion}
     />
   );
 
@@ -3124,7 +3150,7 @@ export function TableEditor({
       <ConfirmDialog
         isOpen={showDeleteDialog}
         title="删除这张表格？"
-        description={`将永久删除「${note.title}」及其全部行数据与关联记录，无法恢复。`}
+        description={`「${note.title}」及表格内容将移入回收站，30 天内可在设置的「数据保护」中恢复。`}
         isLoading={deleteMutation.isPending}
         onClose={() => setShowDeleteDialog(false)}
         actions={[

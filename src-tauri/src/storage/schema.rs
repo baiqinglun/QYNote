@@ -3,6 +3,32 @@
 //! 每个迁移脚本自带 BEGIN/COMMIT 并登记 schema_version，
 //! 保证「建表」与「版本记录」原子生效。
 
+/// 快照始终归属活动笔记或单次删除，避免同 UUID 后续同步回来时串用历史。
+pub const SCHEMA_V17: &str = r#"
+BEGIN;
+CREATE TABLE note_trash (
+  id TEXT PRIMARY KEY,
+  deleted_at TEXT NOT NULL,
+  title TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  archive_json TEXT NOT NULL
+);
+CREATE INDEX idx_note_trash_deleted_at ON note_trash(deleted_at);
+CREATE TABLE note_snapshots (
+  note_id TEXT REFERENCES notes(id) ON DELETE CASCADE,
+  trash_id TEXT REFERENCES note_trash(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  detail_json TEXT NOT NULL,
+  CHECK ((note_id IS NULL) <> (trash_id IS NULL)),
+  UNIQUE(note_id, version),
+  UNIQUE(trash_id, version)
+);
+INSERT INTO schema_version (version) VALUES (17);
+COMMIT;
+"#;
+
 /// 本机文件链接；路径仅保存在本地数据库，不参与资料文件同步。
 pub const SCHEMA_V13: &str = r#"
 BEGIN;

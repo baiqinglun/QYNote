@@ -23,7 +23,7 @@ export function EditorSection({ latexHintsEnabled, onLatexHintsEnabledChange }: 
   return (
     <div className="space-y-4">
       <section className={rowClass}>
-        <h3 className={nameClass}>自动保存</h3><div className="space-y-1"><p className="text-xs text-fg-muted">编辑后自动保存当前内容。</p>
+        <h3 className={nameClass}>自动保存</h3><div className="space-y-1"><p className="text-xs text-fg-muted">笔记和表格停止输入 2 秒后自动保存。连续编辑时每 30 秒保留本地草稿，关闭自动保存后仍保留草稿。</p>
         <button type="button" role="switch" aria-checked={autoSave} aria-label="自动保存" onClick={() => setAutoSaveEnabled(!autoSave)} className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-medium ${autoSave ? "border-accent bg-accent-soft text-accent" : "border-border bg-subtle text-fg-muted"}`}>{autoSave ? "已开启" : "已关闭"}</button>
         </div></section>
       <hr className="border-border-subtle" />

@@ -3,7 +3,7 @@
 //! - `Manifest` / `ManifestEntry`：本地基线（`<root>/.qynote-sync/local-manifest.json`）
 //!   与远端真相（`<prefix>.qynote-sync/manifest.json`）共用同一结构（camelCase）；
 //! - `scan_local`：扫描 `notes/` + `resources/` + `flowcharts/` + `templates/`
-//!   与 `sketches/`、`diary/`、`todos/`（sha256 + mtimeMs），跳过 `.qynote-sync/`、
+//!   与 `sketches/`、`drawio/`、`diary/`、`todos/`（sha256 + mtimeMs），跳过 `.qynote-sync/`、
 //!   `*.tmp`、`*.info.md` 与数据库文件；
 //!   笔记/资料 meta 从 SQLite 读取；流程图文档、笔记模板、手绘白板与日记
 //!   （含日记模板）自包含（kind/标题/标签在 frontmatter 或 JSON 扩展键内，
@@ -212,6 +212,23 @@ pub fn scan_local(paths: &LibraryPaths, conn: &Connection) -> AppResult<Manifest
         }
     }
 
+    // drawio 文件与伴随的标签、状态、预览各自按内容同步。只接受编辑器能打开的平级文件。
+    if paths.drawio_dir.is_dir() {
+        if paths.drawio_dir.is_symlink() {
+            return Err(AppError::Storage("图表同步目录不能是符号链接".into()));
+        }
+        for item in std::fs::read_dir(&paths.drawio_dir)? {
+            let item = item?;
+            if !item.file_type()?.is_file() {
+                continue;
+            }
+            let path = format!("drawio/{}", item.file_name().to_string_lossy());
+            if is_drawio_path(&path) {
+                entries.push(scan_file_entry(&path, &item.path())?);
+            }
+        }
+    }
+
     if paths.diary_dir.is_dir() {
         for rel in collect_relative_files(&paths.diary_dir)? {
             let name = rel.rsplit(['/', '\\']).next().unwrap_or(&rel);
@@ -401,7 +418,16 @@ fn load_resource_meta(conn: &Connection) -> AppResult<HashMap<String, EntryMeta>
 // 远端路径校验（防清单注入路径穿越）
 // ---------------------------------------------------------------------------
 
-/// 校验清单路径：必须位于 `notes/`、`resources/`、`flowcharts/`、`templates/`、
+fn is_drawio_path(path: &str) -> bool {
+    let Some(name) = path.strip_prefix("drawio/") else { return false };
+    let Some(stem) = name.strip_suffix(".drawio").or_else(|| name.strip_suffix(".drawio.meta.json")) else {
+        return false;
+    };
+    !stem.is_empty()
+        && crate::drawio::store::sanitize_file_name(stem).is_ok_and(|clean| clean == stem)
+}
+
+/// 校验清单路径：必须位于 `drawio/`、`notes/`、`resources/`、`flowcharts/`、`templates/`、
 /// `sketches/`、`diary/` 或 `todos/` 下，不得包含 `..`、反斜杠、以 `/` 开头或空段。
 pub fn validate_sync_path(path: &str) -> AppResult<()> {
     let ok = (path.starts_with("notes/")
@@ -409,6 +435,7 @@ pub fn validate_sync_path(path: &str) -> AppResult<()> {
         || path.starts_with("flowcharts/")
         || path.starts_with("templates/")
         || path.starts_with("sketches/")
+        || is_drawio_path(path)
         || path.starts_with("diary/")
         || path.starts_with("todos/"))
         && !path.contains('\\')
@@ -446,8 +473,8 @@ pub enum ConflictWinner {
     Deletion,
 }
 
-/// 冲突副本内容来源：远端对象下载 / 本地文件改名。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 冲突副本内容来源：远端对象下载 / 本地文件复制。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CopySource {
     RemoteContent,
     LocalFile,
@@ -493,6 +520,8 @@ pub struct SyncPlan {
     pub uploads: Vec<PlanUpload>,
     pub downloads: Vec<PlanDownload>,
     pub conflicts: Vec<PlanConflict>,
+    /// 图表冲突时，另一半文件即使无冲突，也随同复制到同名副本。
+    pub companions: Vec<(String, PlanCopy)>,
     /// 远端对象删除（墓碑收敛 + 本端删除传播），元素为库根相对路径。
     pub remote_deletes: Vec<String>,
     /// 本地文件删除（远端墓碑应用 / LWW 删除胜出），元素为库根相对路径。
@@ -526,6 +555,9 @@ fn conflict_copy_path(original_path: &str, now_ms: i64) -> String {
         format!("templates/conflict-{uuid}.md")
     } else if original_path.starts_with("sketches/") {
         format!("sketches/conflict-{uuid}.excalidraw")
+    } else if original_path.starts_with("drawio/") {
+        let suffix = if original_path.ends_with(".meta.json") { ".meta.json" } else { "" };
+        format!("drawio/conflict-{uuid}.drawio{suffix}")
     } else if original_path.starts_with("diary/templates/") {
         format!("diary/templates/conflict-{uuid}.md")
     } else if original_path.starts_with("diary/") {
@@ -806,6 +838,43 @@ pub fn plan_sync(
         }
     }
 
+    // 先让 XML 与 meta 两个冲突使用同名副本；只有一边冲突时，补齐同侧的另一半。
+    let mut drawio_copies = HashMap::new();
+    for conflict in &mut plan.conflicts {
+        let Some(copy) = conflict.copy.as_mut() else { continue };
+        if !conflict.path.starts_with("drawio/") {
+            continue;
+        }
+        let is_meta = conflict.path.ends_with(".meta.json");
+        let doc = conflict.path.trim_end_matches(".meta.json");
+        let (copy_doc, has_doc, has_meta) = drawio_copies
+            .entry((doc, copy.source))
+            .or_insert_with(|| (copy.path.trim_end_matches(".meta.json").to_owned(), false, false));
+        if is_meta {
+            *has_meta = true;
+            copy.path = format!("{copy_doc}.meta.json");
+        } else {
+            *has_doc = true;
+            copy.path.clone_from(copy_doc);
+        }
+        copy.entry.path.clone_from(&copy.path);
+    }
+    for ((doc, source), (copy_doc, has_doc, has_meta)) in drawio_copies {
+        if has_doc && has_meta {
+            continue;
+        }
+        let suffix = if has_doc { ".meta.json" } else { "" };
+        let original = format!("{doc}{suffix}");
+        let map = if source == CopySource::LocalFile { &scan_map } else { &remote_map };
+        if let Some(entry) = map.get(original.as_str()).filter(|entry| !entry.tombstone) {
+            let path = format!("{copy_doc}{suffix}");
+            plan.companions.push((original, PlanCopy {
+                entry: make_copy_entry(entry, &path, now_ms),
+                path,
+                source,
+            }));
+        }
+    }
     plan
 }
 
@@ -950,6 +1019,8 @@ fn apply_delete_vs_modify(
             let copy_path = conflict_copy_path(path, now_ms);
             let content_side = modified_local.unwrap_or(remote);
             let source = if modified_local.is_some() {
+                // 先复制并上传，再通过统一的删除路径处理原件，笔记须进入回收站。
+                plan.local_deletes.push(path.to_string());
                 CopySource::LocalFile
             } else {
                 CopySource::RemoteContent
@@ -997,6 +1068,9 @@ pub fn build_merged_manifest(local_manifest: &Manifest, plan: &SyncPlan) -> Mani
         if let Some(copy) = &conflict.copy {
             entries.insert(copy.entry.path.clone(), copy.entry.clone());
         }
+    }
+    for (_, copy) in &plan.companions {
+        entries.insert(copy.path.clone(), copy.entry.clone());
     }
     for tombstone in &plan.tombstones {
         entries.insert(tombstone.path.clone(), tombstone.clone());
